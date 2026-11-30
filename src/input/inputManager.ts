@@ -1,0 +1,83 @@
+import { InputState, PlayerCount } from '../types';
+
+export class InputManager {
+  private readonly keys = new Set<string>();
+  private onGlobalKey?: (code: string) => void;
+
+  constructor(onGlobalKey?: (code: string) => void) {
+    this.onGlobalKey = onGlobalKey;
+    window.addEventListener('keydown', this.handleKeyDown, { passive: false });
+    window.addEventListener('keyup', this.handleKeyUp);
+    window.addEventListener('blur', this.handleBlur);
+  }
+
+  private handleKeyDown = (e: KeyboardEvent): void => {
+    const preventCodes = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Tab'];
+    if (preventCodes.includes(e.code)) {
+      e.preventDefault();
+    }
+    if (!e.repeat && this.onGlobalKey) {
+      this.onGlobalKey(e.code);
+    }
+    this.keys.add(e.code);
+  };
+
+  private handleKeyUp = (e: KeyboardEvent): void => {
+    this.keys.delete(e.code);
+  };
+
+  private handleBlur = (): void => {
+    this.keys.clear();
+  };
+
+  private readGamepad(index: number): InputState {
+    const empty: InputState = { left: false, right: false, up: false, down: false, handbrake: false, boost: false };
+    if (typeof navigator === 'undefined' || !navigator.getGamepads) return empty;
+    const pads = navigator.getGamepads();
+    const gp = pads[index];
+    if (!gp) return empty;
+    const axX = gp.axes[0] ?? 0;
+    const left = axX < -0.25 || Boolean(gp.buttons[14]?.pressed);
+    const right = axX > 0.25 || Boolean(gp.buttons[15]?.pressed);
+    const up = Boolean(gp.buttons[0]?.pressed) || Boolean(gp.buttons[7]?.pressed) || Boolean(gp.buttons[12]?.pressed);
+    const down = Boolean(gp.buttons[1]?.pressed) || Boolean(gp.buttons[6]?.pressed) || Boolean(gp.buttons[13]?.pressed);
+    const handbrake = Boolean(gp.buttons[2]?.pressed) || Boolean(gp.buttons[4]?.pressed);
+    const boost = Boolean(gp.buttons[3]?.pressed) || Boolean(gp.buttons[5]?.pressed);
+    return { left, right, up, down, handbrake, boost };
+  }
+
+  getPlayerInput(slot: 0 | 1, playerCount: PlayerCount): InputState {
+    const gp = this.readGamepad(slot);
+    if (playerCount === 1 && slot === 0) {
+      // 1P convenience: WASD or Arrows to drive, Space = Handbrake Drift, Shift/F = Turbo Boost!
+      return {
+        left: this.keys.has('KeyA') || this.keys.has('ArrowLeft') || gp.left,
+        right: this.keys.has('KeyD') || this.keys.has('ArrowRight') || gp.right,
+        up: this.keys.has('KeyW') || this.keys.has('ArrowUp') || gp.up,
+        down: this.keys.has('KeyS') || this.keys.has('ArrowDown') || gp.down,
+        handbrake: this.keys.has('Space') || gp.handbrake,
+        boost: this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.keys.has('KeyF') || gp.boost,
+      };
+    }
+
+    if (slot === 0) {
+      return {
+        left: this.keys.has('KeyA') || gp.left,
+        right: this.keys.has('KeyD') || gp.right,
+        up: this.keys.has('KeyW') || gp.up,
+        down: this.keys.has('KeyS') || gp.down,
+        handbrake: this.keys.has('Space') || gp.handbrake,
+        boost: this.keys.has('ShiftLeft') || this.keys.has('KeyF') || gp.boost,
+      };
+    }
+
+    return {
+      left: this.keys.has('ArrowLeft') || gp.left,
+      right: this.keys.has('ArrowRight') || gp.right,
+      up: this.keys.has('ArrowUp') || gp.up,
+      down: this.keys.has('ArrowDown') || gp.down,
+      handbrake: this.keys.has('Enter') || this.keys.has('Slash') || gp.handbrake,
+      boost: this.keys.has('ShiftRight') || this.keys.has('Period') || gp.boost,
+    };
+  }
+}

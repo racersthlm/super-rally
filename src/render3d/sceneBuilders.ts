@@ -1,0 +1,1836 @@
+import * as THREE from 'three';
+import { LiverySpec } from '../art/spriteAtlas';
+import { sampleTerrainHeight, sampleTerrainSlope } from '../tracks/terrainHeight';
+import {
+  BakedTrack,
+  BiomeType,
+  SurfaceType,
+  WORLD_HEIGHT,
+  WORLD_WIDTH,
+} from '../types';
+
+export const BRIDGE_PEAK_HEIGHT = 15.5;
+const BRIDGE_RAMP_NODES = 8;
+
+/** Smooth 3D absolute world elevation & longitudinal slope pitch for arched bridge overpasses draped onto hilly terrain */
+export function getBridgeElevation(
+  track: BakedTrack,
+  nodeIdx: number,
+): { height: number; pitch: number; onBridge: boolean } {
+  const n = track.nodes.length;
+  const biome = track.def.biome;
+
+  const evalAt = (idx: number, start: number, len: number, hStart: number, hEnd: number): number => {
+    let rel = idx - start;
+    if (rel < -n * 0.5) rel += n;
+    if (rel > n * 0.5) rel -= n;
+    const u = Math.max(0, Math.min(1, rel / Math.max(1, len)));
+    const arch = Math.sin(u * Math.PI);
+    const nd = track.nodes[(idx + n) % n];
+    const groundUnder = sampleTerrainHeight(biome, nd.x, nd.y);
+    const baseLine = hStart * (1 - u) + hEnd * u;
+    // Seamlessly connects to hilly approaches at u=0,1 while guaranteeing full clearance over sunken underpasses!
+    return Math.max(baseLine + arch * BRIDGE_PEAK_HEIGHT, groundUnder + arch * 14.5);
+  };
+
+  for (let i = 0; i < track.bridges.length; i++) {
+    const br = track.bridges[i];
+    const start = br.startIdx - BRIDGE_RAMP_NODES;
+    const end = br.endIdx + BRIDGE_RAMP_NODES;
+    const len = end - start;
+    if (len <= 0) continue;
+    let rel = nodeIdx - start;
+    if (rel < -n * 0.5) rel += n;
+    if (rel > n * 0.5) rel -= n;
+    if (rel >= 0 && rel <= len) {
+      const startNd = track.nodes[(start + n) % n];
+      const endNd = track.nodes[(end + n) % n];
+      const hStart = sampleTerrainHeight(biome, startNd.x, startNd.y);
+      const hEnd = sampleTerrainHeight(biome, endNd.x, endNd.y);
+
+      const height = evalAt(nodeIdx, start, len, hStart, hEnd);
+      const hPrev = evalAt(nodeIdx - 1, start, len, hStart, hEnd);
+      const hNext = evalAt(nodeIdx + 1, start, len, hStart, hEnd);
+      const nPrev = track.nodes[(nodeIdx - 1 + n) % n];
+      const nNext = track.nodes[(nodeIdx + 1 + n) % n];
+      const ds = Math.max(1, Math.hypot(nNext.x - nPrev.x, nNext.y - nPrev.y));
+      const pitch = Math.atan2(hNext - hPrev, ds);
+      return { height, pitch, onBridge: true };
+    }
+  }
+  return { height: 0, pitch: 0, onBridge: false };
+}
+
+export interface BiomeAtmosphere {
+  skyHex: number;
+  zenithHex: number;
+  horizonHex: number;
+  fogHex: number;
+  fogNear: number;
+  fogFar: number;
+  sunHex: number;
+  sunIntensity: number;
+  sunDir: [number, number, number];
+  hemiSkyHex: number;
+  hemiGroundHex: number;
+  skirtHex: number;
+  mountainHex: number;
+  mountainSnowCap: boolean;
+  headlights: boolean;
+  exposure: number;
+}
+
+export function getBiomeAtmosphere(biome: BiomeType): BiomeAtmosphere {
+  switch (biome) {
+    case 'alpine':
+      // Dramatic low golden-afternoon sun from the side -> long crisp tree/car shadows & gleaming water!
+      return {
+        skyHex: 0x5aa6eb,
+        zenithHex: 0x2468c4,
+        horizonHex: 0xffdfad,
+        fogHex: 0xaad4f5,
+        fogNear: 300,
+        fogFar: 1180,
+        sunHex: 0xffe4a8,
+        sunIntensity: 2.85,
+        sunDir: [340, 76, -180],
+        hemiSkyHex: 0x9cd4ff,
+        hemiGroundHex: 0x295e30,
+        skirtHex: 0x2c8236,
+        mountainHex: 0x4b6b8c,
+        mountainSnowCap: true,
+        headlights: false,
+        exposure: 1.08,
+      };
+    case 'forest':
+      // Low golden side sun raking through the conifers & under the arched wooden bridge!
+      return {
+        skyHex: 0x6ca2cc,
+        zenithHex: 0x356ba3,
+        horizonHex: 0xffdfb2,
+        fogHex: 0x97babd,
+        fogNear: 260,
+        fogFar: 1050,
+        sunHex: 0xffd78c,
+        sunIntensity: 2.75,
+        sunDir: [320, 70, 175],
+        hemiSkyHex: 0x9cd0e6,
+        hemiGroundHex: 0x1d4a23,
+        skirtHex: 0x215c29,
+        mountainHex: 0x29593b,
+        mountainSnowCap: false,
+        headlights: false,
+        exposure: 1.08,
+      };
+    case 'highland':
+      return {
+        skyHex: 0x354961,
+        zenithHex: 0x1c2a3d,
+        horizonHex: 0x6c829c,
+        fogHex: 0x4b6078,
+        fogNear: 160,
+        fogFar: 620,
+        sunHex: 0xd0e6ff,
+        sunIntensity: 1.75,
+        sunDir: [-280, 95, -160],
+        hemiSkyHex: 0x7b96b8,
+        hemiGroundHex: 0x28452e,
+        skirtHex: 0x2c5234,
+        mountainHex: 0x334759,
+        mountainSnowCap: false,
+        headlights: true,
+        exposure: 1.16,
+      };
+    case 'canyon':
+      // Fiery golden-hour side sun casting long dramatic desert boulder & jump ramp shadows!
+      return {
+        skyHex: 0xe68e47,
+        zenithHex: 0x3f6da8,
+        horizonHex: 0xffcb80,
+        fogHex: 0xe6a565,
+        fogNear: 290,
+        fogFar: 1140,
+        sunHex: 0xffc978,
+        sunIntensity: 3.0,
+        sunDir: [350, 62, -160],
+        hemiSkyHex: 0xffcf94,
+        hemiGroundHex: 0x8a431f,
+        skirtHex: 0xa65b33,
+        mountainHex: 0x994a29,
+        mountainSnowCap: false,
+        headlights: false,
+        exposure: 1.04,
+      };
+    case 'monte':
+      return {
+        skyHex: 0x1e3559,
+        zenithHex: 0x0e1c38,
+        horizonHex: 0x6991bf,
+        fogHex: 0x3a567a,
+        fogNear: 180,
+        fogFar: 680,
+        sunHex: 0xd8ecff,
+        sunIntensity: 1.95,
+        sunDir: [-260, 88, 170],
+        hemiSkyHex: 0x82add9,
+        hemiGroundHex: 0x5c7591,
+        skirtHex: 0x8da9c4,
+        mountainHex: 0x4b6582,
+        mountainSnowCap: true,
+        headlights: true,
+        exposure: 1.18,
+      };
+    case 'rallycross':
+      // Crisp low late-afternoon side sun lighting up the stadium bridge & glossy water ford!
+      return {
+        skyHex: 0x4e9be6,
+        zenithHex: 0x2364bf,
+        horizonHex: 0xffe0b2,
+        fogHex: 0x94c6f0,
+        fogNear: 300,
+        fogFar: 1180,
+        sunHex: 0xffe3a3,
+        sunIntensity: 2.85,
+        sunDir: [-330, 76, -170],
+        hemiSkyHex: 0x9cd4ff,
+        hemiGroundHex: 0x2a6c33,
+        skirtHex: 0x2e7d38,
+        mountainHex: 0x476882,
+        mountainSnowCap: false,
+        headlights: false,
+        exposure: 1.08,
+      };
+  }
+}
+
+export interface WheelAssembly3D {
+  pivot: THREE.Group;
+  tire: THREE.Mesh;
+  spring: THREE.Mesh;
+  strut: THREE.Mesh;
+  wishbone: THREE.Mesh;
+  baseX: number;
+  baseZ: number;
+  isFront: boolean;
+}
+
+export interface RallyCarRig {
+  root: THREE.Group;
+  body: THREE.Group;
+  frontNoseGroup: THREE.Group;
+  rearTailGroup: THREE.Group;
+  frontBumperGroup: THREE.Group;
+  rearBumperGroup: THREE.Group;
+  hoodPivot: THREE.Group;
+  spoilerGroup: THREE.Group;
+  leftDoorPivot: THREE.Group;
+  rightDoorPivot: THREE.Group;
+  wheelAssemblies: WheelAssembly3D[];
+  wheels: THREE.Mesh[];
+  frontWheelPivots: THREE.Group[];
+  leftHeadlightMat: THREE.MeshStandardMaterial;
+  rightHeadlightMat: THREE.MeshStandardMaterial;
+  brakeLightMat: THREE.MeshStandardMaterial;
+  exhaustMat: THREE.MeshStandardMaterial;
+  engineGlowMat: THREE.MeshStandardMaterial;
+  headlightBeam: THREE.Mesh;
+}
+
+/** Build an articulated Group-B / WRC 3D rally car with visible 4-corner coilover suspension,
+ *  hinged hood & doors, exposed engine bay, detachable bumpers/spoiler, and individual shattering headlights! */
+export function createRallyCarRig(liv: LiverySpec, isGhost = false): RallyCarRig {
+  const root = new THREE.Group();
+  const body = new THREE.Group();
+  root.add(body);
+
+  const bodyCol = isGhost ? 0x62efff : new THREE.Color(liv.hex).getHex();
+  const stripeCol = isGhost ? 0xdffcff : new THREE.Color(liv.accentHex).getHex();
+
+  const ghostOpts = isGhost ? { transparent: true, opacity: 0.42, depthWrite: false } : {};
+
+  // Glossy metallic rally paint (reflects sky & sun cleanly!)
+  const bodyMat = new THREE.MeshStandardMaterial({
+    color: bodyCol,
+    roughness: isGhost ? 0.2 : 0.24,
+    metalness: isGhost ? 0.1 : 0.34,
+    ...ghostOpts,
+  });
+  const stripeMat = new THREE.MeshStandardMaterial({
+    color: stripeCol,
+    roughness: 0.28,
+    metalness: 0.2,
+    ...ghostOpts,
+  });
+  const darkMat = new THREE.MeshStandardMaterial({
+    color: isGhost ? 0x266d7a : 0x1b202b,
+    roughness: 0.72,
+    metalness: 0.28,
+    ...ghostOpts,
+  });
+  const steelMat = new THREE.MeshStandardMaterial({
+    color: isGhost ? 0x8beeff : 0xb8c4d4,
+    roughness: 0.28,
+    metalness: 0.82,
+    ...ghostOpts,
+  });
+  const coilMat = new THREE.MeshStandardMaterial({
+    color: isGhost ? 0x99f6ff : 0xffcc22,
+    emissive: isGhost ? 0x000000 : 0x553b00,
+    emissiveIntensity: 0.45,
+    roughness: 0.35,
+    metalness: 0.35,
+    ...ghostOpts,
+  });
+  // Reflective tinted cockpit glass!
+  const glassMat = new THREE.MeshStandardMaterial({
+    color: isGhost ? 0x99f6ff : 0x1a3454,
+    roughness: 0.08,
+    metalness: 0.72,
+    ...ghostOpts,
+  });
+  const wheelMat = new THREE.MeshStandardMaterial({
+    color: isGhost ? 0x1f4954 : 0x15181f,
+    roughness: 0.92,
+    metalness: 0.05,
+    ...ghostOpts,
+  });
+  const rimMat = new THREE.MeshStandardMaterial({
+    color: isGhost ? 0x99f6ff : 0xeef3fa,
+    roughness: 0.22,
+    metalness: 0.75,
+    ...ghostOpts,
+  });
+  const leftHeadlightMat = new THREE.MeshStandardMaterial({
+    color: 0xfff7cc,
+    emissive: 0xffe994,
+    emissiveIntensity: 2.0,
+    roughness: 0.1,
+    ...ghostOpts,
+  });
+  const rightHeadlightMat = new THREE.MeshStandardMaterial({
+    color: 0xfff7cc,
+    emissive: 0xffe994,
+    emissiveIntensity: 2.0,
+    roughness: 0.1,
+    ...ghostOpts,
+  });
+  const brakeLightMat = new THREE.MeshStandardMaterial({
+    color: 0xaa2018,
+    emissive: 0xff2a1f,
+    emissiveIntensity: 0.55,
+    roughness: 0.2,
+    ...ghostOpts,
+  });
+  const exhaustMat = new THREE.MeshStandardMaterial({
+    color: 0x424a59,
+    emissive: 0x000000,
+    emissiveIntensity: 0,
+    roughness: 0.35,
+    metalness: 0.85,
+    ...ghostOpts,
+  });
+  const engineGlowMat = new THREE.MeshStandardMaterial({
+    color: 0xc23424,
+    emissive: 0x000000,
+    emissiveIntensity: 0,
+    roughness: 0.4,
+    metalness: 0.65,
+    ...ghostOpts,
+  });
+
+  const addPart = (mesh: THREE.Mesh, parent: THREE.Object3D = body): void => {
+    if (!isGhost) {
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+    }
+    parent.add(mesh);
+  };
+
+  // --- 1. CORE CHASSIS FLOORPAN, WHEEL ARCHES & INTERIOR ROLL-CAGE ---
+  // Narrow central floorpan so the 4-corner coilovers & wishbones are clearly visible beneath the fenders!
+  const floorpan = new THREE.Mesh(new THREE.BoxGeometry(11.4, 0.9, 4.4), darkMat);
+  floorpan.position.set(0, 1.65, 0);
+  addPart(floorpan);
+
+  // Mid-section core tub & roll-cage interior (visible when doors swing open or tear off!)
+  const midCore = new THREE.Mesh(new THREE.BoxGeometry(5.6, 1.5, 5.6), darkMat);
+  midCore.position.set(-0.5, 2.35, 0);
+  addPart(midCore);
+
+  // Side sills & flared rally fender arches
+  for (const sz of [-3.15, 3.15]) {
+    const sill = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.55, 0.85), bodyMat);
+    sill.position.set(-0.3, 1.65, sz);
+    addPart(sill);
+    // Front & rear flared wheel arch brows
+    const archF = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.55, 0.95), bodyMat);
+    archF.position.set(3.7, 3.05, sz);
+    addPart(archF);
+    const archR = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.55, 0.95), bodyMat);
+    archR.position.set(-3.7, 3.05, sz);
+    addPart(archR);
+  }
+
+  // Cabin / greenhouse
+  const cabin = new THREE.Mesh(new THREE.BoxGeometry(5.4, 1.85, 5.4), bodyMat);
+  cabin.position.set(-0.65, 4.05, 0);
+  addPart(cabin);
+
+  // Roof center racing stripe & air scoop
+  const roofStripe = new THREE.Mesh(new THREE.BoxGeometry(5.45, 0.2, 1.85), stripeMat);
+  roofStripe.position.set(-0.65, 5.02, 0);
+  addPart(roofStripe);
+
+  const roofScoop = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.55, 1.5), stripeMat);
+  roofScoop.position.set(0.1, 5.2, 0);
+  addPart(roofScoop);
+
+  // Roll-cage bars visible inside cabin
+  for (const rz of [-2.4, 2.4]) {
+    const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 2.2, 6), stripeMat);
+    pillar.position.set(-0.6, 3.7, rz);
+    addPart(pillar);
+  }
+
+  // Slanted reflective windshield, rear glass & side windows
+  const windshield = new THREE.Mesh(new THREE.BoxGeometry(1.85, 1.45, 4.9), glassMat);
+  windshield.position.set(2.05, 3.85, 0);
+  windshield.rotation.z = -0.52;
+  addPart(windshield);
+
+  const rearGlass = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.35, 4.8), glassMat);
+  rearGlass.position.set(-3.45, 3.85, 0);
+  rearGlass.rotation.z = 0.45;
+  addPart(rearGlass);
+
+  const sideWin = new THREE.Mesh(new THREE.BoxGeometry(4.3, 1.15, 5.52), glassMat);
+  sideWin.position.set(-0.65, 4.05, 0);
+  addPart(sideWin);
+
+  // --- 2. FRONT NOSE CRUMPLE GROUP + EXPOSED 3D ENGINE BAY ---
+  const frontNoseGroup = new THREE.Group();
+  frontNoseGroup.position.set(3.9, 2.3, 0);
+  body.add(frontNoseGroup);
+
+  // Front fender quarters flanking the engine bay
+  for (const sz of [-2.65, 2.65]) {
+    const fender = new THREE.Mesh(new THREE.BoxGeometry(3.8, 1.35, 1.2), bodyMat);
+    fender.position.set(0.1, 0.1, sz);
+    addPart(fender, frontNoseGroup);
+  }
+  const frontBulkhead = new THREE.Mesh(new THREE.BoxGeometry(0.65, 1.25, 4.4), darkMat);
+  frontBulkhead.position.set(1.75, 0.0, 0);
+  addPart(frontBulkhead, frontNoseGroup);
+
+  // Detailed 3D Rally Engine Block + Twin Valve Covers + Chrome Turbo Snail (revealed when hood flaps/detaches!)
+  const engineBlock = new THREE.Mesh(new THREE.BoxGeometry(2.4, 1.15, 2.5), steelMat);
+  engineBlock.position.set(0.0, 0.05, 0);
+  addPart(engineBlock, frontNoseGroup);
+  for (const vz of [-0.72, 0.72]) {
+    const valveCover = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.35, 0.65), engineGlowMat);
+    valveCover.position.set(0.0, 0.72, vz);
+    addPart(valveCover, frontNoseGroup);
+  }
+  const turboSnail = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.45, 0.7, 8), steelMat);
+  turboSnail.rotation.x = Math.PI * 0.5;
+  turboSnail.position.set(1.1, 0.45, 0.65);
+  addPart(turboSnail, frontNoseGroup);
+
+  // Individual Left & Right Rally Headlight Pods (shatter independently!)
+  const lightGeo = new THREE.BoxGeometry(0.48, 0.72, 1.25);
+  const hlLeft = new THREE.Mesh(lightGeo, leftHeadlightMat);
+  hlLeft.position.set(2.15, 0.12, -2.05);
+  frontNoseGroup.add(hlLeft);
+  const fogLeft = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.52, 0.68), leftHeadlightMat);
+  fogLeft.position.set(2.2, 0.05, -0.82);
+  frontNoseGroup.add(fogLeft);
+
+  const hlRight = new THREE.Mesh(lightGeo, rightHeadlightMat);
+  hlRight.position.set(2.15, 0.12, 2.05);
+  frontNoseGroup.add(hlRight);
+  const fogRight = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.52, 0.68), rightHeadlightMat);
+  fogRight.position.set(2.2, 0.05, 0.82);
+  frontNoseGroup.add(fogRight);
+
+  // --- 3. HINGED FLAPPING & DETACHABLE HOOD (BONNET) ---
+  // Hinged right at windshield base (x = 1.9, y = 3.12)!
+  const hoodPivot = new THREE.Group();
+  hoodPivot.position.set(1.9, 3.12, 0);
+  body.add(hoodPivot);
+
+  const hoodPanel = new THREE.Mesh(new THREE.BoxGeometry(4.15, 0.28, 4.9), bodyMat);
+  hoodPanel.position.set(2.05, 0.05, 0);
+  addPart(hoodPanel, hoodPivot);
+
+  const hoodStripe = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.32, 1.85), stripeMat);
+  hoodStripe.position.set(2.05, 0.09, 0);
+  addPart(hoodStripe, hoodPivot);
+
+  const hoodVent = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.25, 1.4), darkMat);
+  hoodVent.position.set(2.1, 0.24, 0);
+  addPart(hoodVent, hoodPivot);
+
+  // --- 4. DETACHABLE FRONT BUMPER & BASH SKID PLATE ---
+  const frontBumperGroup = new THREE.Group();
+  frontBumperGroup.position.set(6.05, 1.55, 0);
+  body.add(frontBumperGroup);
+
+  const fBumperMain = new THREE.Mesh(new THREE.BoxGeometry(1.15, 1.15, 6.75), darkMat);
+  addPart(fBumperMain, frontBumperGroup);
+  const fSkid = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.45, 4.2), steelMat);
+  fSkid.position.set(0.42, -0.35, 0);
+  addPart(fSkid, frontBumperGroup);
+  const fLip = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.28, 6.4), stripeMat);
+  fLip.position.set(0.48, 0.32, 0);
+  addPart(fLip, frontBumperGroup);
+
+  // --- 5. REAR TAIL CRUMPLE GROUP + TAIL LIGHTS + TWIN EXHAUST ---
+  const rearTailGroup = new THREE.Group();
+  rearTailGroup.position.set(-4.35, 2.35, 0);
+  body.add(rearTailGroup);
+
+  const rearDeck = new THREE.Mesh(new THREE.BoxGeometry(3.4, 1.45, 6.5), bodyMat);
+  addPart(rearDeck, rearTailGroup);
+  const rearStripe = new THREE.Mesh(new THREE.BoxGeometry(3.45, 0.24, 1.85), stripeMat);
+  rearStripe.position.set(0, 0.78, 0);
+  addPart(rearStripe, rearTailGroup);
+
+  for (const lz of [-2.1, 2.1]) {
+    const tl = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.65, 1.42), brakeLightMat);
+    tl.position.set(-1.75, 0.15, lz);
+    rearTailGroup.add(tl);
+  }
+
+  // Twin metallic rally exhaust tips
+  const pipeGeo = new THREE.CylinderGeometry(0.32, 0.36, 1.2, 8);
+  pipeGeo.rotateZ(Math.PI * 0.5);
+  for (const ez of [-1.45, 1.45]) {
+    const pipe = new THREE.Mesh(pipeGeo, exhaustMat);
+    pipe.position.set(-1.85, -0.58, ez);
+    rearTailGroup.add(pipe);
+  }
+
+  // --- 6. DETACHABLE REAR BUMPER & RALLY MUDFLAPS ---
+  const rearBumperGroup = new THREE.Group();
+  rearBumperGroup.position.set(-6.15, 1.45, 0);
+  body.add(rearBumperGroup);
+
+  const rBumperMain = new THREE.Mesh(new THREE.BoxGeometry(0.95, 1.05, 6.65), darkMat);
+  addPart(rBumperMain, rearBumperGroup);
+  const flapGeo = new THREE.BoxGeometry(0.22, 0.95, 1.35);
+  for (const fz of [-2.75, 2.75]) {
+    const flap = new THREE.Mesh(flapGeo, stripeMat);
+    flap.position.set(-0.22, -0.45, fz);
+    addPart(flap, rearBumperGroup);
+  }
+
+  // --- 7. DETACHABLE GROUP-B REAR SPOILER / WING ---
+  const spoilerGroup = new THREE.Group();
+  spoilerGroup.position.set(-5.65, 3.25, 0);
+  body.add(spoilerGroup);
+
+  const wingBlade = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.36, 6.8), stripeMat);
+  wingBlade.position.set(-0.1, 0.95, 0);
+  wingBlade.rotation.z = 0.15;
+  addPart(wingBlade, spoilerGroup);
+
+  const wingEndGeo = new THREE.BoxGeometry(1.7, 0.9, 0.22);
+  for (const ez of [-3.35, 3.35]) {
+    const endPlate = new THREE.Mesh(wingEndGeo, bodyMat);
+    endPlate.position.set(-0.1, 0.95, ez);
+    addPart(endPlate, spoilerGroup);
+  }
+
+  const strutGeo = new THREE.BoxGeometry(0.55, 1.15, 0.38);
+  for (const sz of [-2.35, 2.35]) {
+    const strut = new THREE.Mesh(strutGeo, darkMat);
+    strut.position.set(0.05, 0.38, sz);
+    addPart(strut, spoilerGroup);
+  }
+
+  // --- 8. HINGED SWINGING & DETACHABLE LEFT & RIGHT DOORS ---
+  const buildDoor = (side: -1 | 1): THREE.Group => {
+    const pivot = new THREE.Group();
+    pivot.position.set(1.85, 2.45, side * 3.32);
+    body.add(pivot);
+
+    const doorPanel = new THREE.Mesh(new THREE.BoxGeometry(4.45, 1.45, 0.36), bodyMat);
+    doorPanel.position.set(-2.22, 0, 0);
+    addPart(doorPanel, pivot);
+
+    const doorTrim = new THREE.Mesh(new THREE.BoxGeometry(4.3, 0.28, 0.42), stripeMat);
+    doorTrim.position.set(-2.22, -0.1, 0);
+    addPart(doorTrim, pivot);
+
+    // Side wing mirror!
+    const mirror = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.42, 0.72), darkMat);
+    mirror.position.set(-0.45, 0.85, side * 0.38);
+    addPart(mirror, pivot);
+
+    return pivot;
+  };
+  const leftDoorPivot = buildDoor(-1);
+  const rightDoorPivot = buildDoor(1);
+
+  // Soft volumetric headlight cone (visible on rainy/snowy stages)
+  const beamGeo = new THREE.ConeGeometry(8.2, 30, 8, 1, true);
+  beamGeo.rotateZ(Math.PI * 0.5);
+  const beamMat = new THREE.MeshBasicMaterial({
+    color: 0xfff4bd,
+    transparent: true,
+    opacity: 0.13,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+  });
+  const headlightBeam = new THREE.Mesh(beamGeo, beamMat);
+  headlightBeam.position.set(21, 2.3, 0);
+  headlightBeam.visible = false;
+  body.add(headlightBeam);
+
+  // --- 9. VISIBLE 4-CORNER INDEPENDENT COILOVER SUSPENSION + WISHBONES + WHEELS ---
+  const wheelGeo = new THREE.CylinderGeometry(1.42, 1.42, 1.32, 12);
+  wheelGeo.rotateX(Math.PI * 0.5);
+  const rimGeo = new THREE.CylinderGeometry(0.74, 0.74, 1.38, 8);
+  rimGeo.rotateX(Math.PI * 0.5);
+  const springGeo = new THREE.CylinderGeometry(0.36, 0.36, 1.5, 8);
+  const shockGeo = new THREE.CylinderGeometry(0.18, 0.18, 1.85, 6);
+  const wishboneGeo = new THREE.BoxGeometry(0.55, 0.24, 2.35);
+
+  const wheelAssemblies: WheelAssembly3D[] = [];
+  const wheels: THREE.Mesh[] = [];
+  const frontWheelPivots: THREE.Group[] = [];
+  // Order matches CarSuspensionState.wheelTravel: [FL, FR, RL, RR]
+  const wheelPositions: Array<{ x: number; z: number; front: boolean }> = [
+    { x: 3.7, z: -3.72, front: true },
+    { x: 3.7, z: 3.72, front: true },
+    { x: -3.7, z: -3.72, front: false },
+    { x: -3.7, z: 3.72, front: false },
+  ];
+
+  for (const wp of wheelPositions) {
+    const pivot = new THREE.Group();
+    pivot.position.set(wp.x, 1.42, wp.z);
+    const tire = new THREE.Mesh(wheelGeo, wheelMat);
+    const rim = new THREE.Mesh(rimGeo, rimMat);
+    if (!isGhost) {
+      tire.castShadow = true;
+      tire.receiveShadow = true;
+    }
+    tire.add(rim);
+    pivot.add(tire);
+    root.add(pivot);
+
+    // Visible bright rally yellow coilover spring + chrome shock tube linking chassis tower to wheel hub!
+    const sideSign = Math.sign(wp.z);
+    const spring = new THREE.Mesh(springGeo, coilMat);
+    spring.position.set(wp.x, 2.25, wp.z - sideSign * 0.72);
+    spring.rotation.x = sideSign * 0.22;
+    root.add(spring);
+
+    const strut = new THREE.Mesh(shockGeo, steelMat);
+    strut.position.set(wp.x, 2.25, wp.z - sideSign * 0.72);
+    strut.rotation.x = sideSign * 0.22;
+    root.add(strut);
+
+    // Dark lower control A-arm wishbone pivoting between chassis frame and wheel hub!
+    const wishbone = new THREE.Mesh(wishboneGeo, darkMat);
+    wishbone.position.set(wp.x, 1.48, sideSign * 2.35);
+    root.add(wishbone);
+
+    wheelAssemblies.push({
+      pivot,
+      tire,
+      spring,
+      strut,
+      wishbone,
+      baseX: wp.x,
+      baseZ: wp.z,
+      isFront: wp.front,
+    });
+    wheels.push(tire);
+    if (wp.front) frontWheelPivots.push(pivot);
+  }
+
+  return {
+    root,
+    body,
+    frontNoseGroup,
+    rearTailGroup,
+    frontBumperGroup,
+    rearBumperGroup,
+    hoodPivot,
+    spoilerGroup,
+    leftDoorPivot,
+    rightDoorPivot,
+    wheelAssemblies,
+    wheels,
+    frontWheelPivots,
+    leftHeadlightMat,
+    rightHeadlightMat,
+    brakeLightMat,
+    exhaustMat,
+    engineGlowMat,
+    headlightBeam,
+  };
+}
+
+/** Build a reusable 3D flying detached car part mesh (morphs cleanly for bumper/hood/door/spoiler!) */
+export function createCarDebrisMesh3D(): {
+  root: THREE.Group;
+  mainMesh: THREE.Mesh;
+  trimMesh: THREE.Mesh;
+  mainMat: THREE.MeshStandardMaterial;
+  trimMat: THREE.MeshStandardMaterial;
+} {
+  const root = new THREE.Group();
+  const mainMat = new THREE.MeshStandardMaterial({ color: 0xe63c32, roughness: 0.35, metalness: 0.3 });
+  const trimMat = new THREE.MeshStandardMaterial({ color: 0xf5f7fa, roughness: 0.35, metalness: 0.25 });
+  const mainMesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), mainMat);
+  mainMesh.castShadow = true;
+  mainMesh.receiveShadow = true;
+  root.add(mainMesh);
+  const trimMesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), trimMat);
+  trimMesh.castShadow = true;
+  root.add(trimMesh);
+  return { root, mainMesh, trimMesh, mainMat, trimMat };
+}
+
+export interface Track3DAssets {
+  group: THREE.Group;
+  groundTexCanvas: HTMLCanvasElement;
+  groundTexCtx: CanvasRenderingContext2D;
+  groundTexture: THREE.CanvasTexture;
+  gantryLights: THREE.MeshStandardMaterial[];
+  spectatorMeshes: Array<{ mesh: THREE.Mesh; baseY: number; phase: number }>;
+  disposables: Array<{ dispose: () => void }>;
+}
+
+function hash2(x: number, y: number, seed = 1337): number {
+  let n = (x * 374761393 + y * 668265263 + seed * 1442695041) | 0;
+  n = (n ^ (n >>> 13)) * 1274126177;
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+}
+
+/**
+ * Bake Minecraft-RTX style pixel-accurate Roughness, Metalness, and Bump maps directly from track.groundSurface!
+ * Water/Ice/Wet Tarmac/Oil gleam with mirror-like sun & sky reflections while Gravel & Grass stay rich and matte.
+ */
+function bakeGroundPBRMaps(track: BakedTrack): {
+  roughTex: THREE.CanvasTexture;
+  metalTex: THREE.CanvasTexture;
+  bumpTex: THREE.CanvasTexture;
+} {
+  const rCan = document.createElement('canvas');
+  rCan.width = WORLD_WIDTH;
+  rCan.height = WORLD_HEIGHT;
+  const rCtx = rCan.getContext('2d')!;
+  const rImg = rCtx.createImageData(WORLD_WIDTH, WORLD_HEIGHT);
+
+  const mCan = document.createElement('canvas');
+  mCan.width = WORLD_WIDTH;
+  mCan.height = WORLD_HEIGHT;
+  const mCtx = mCan.getContext('2d')!;
+  const mImg = mCtx.createImageData(WORLD_WIDTH, WORLD_HEIGHT);
+
+  const bCan = document.createElement('canvas');
+  bCan.width = WORLD_WIDTH;
+  bCan.height = WORLD_HEIGHT;
+  const bCtx = bCan.getContext('2d')!;
+  const bImg = bCtx.createImageData(WORLD_WIDTH, WORLD_HEIGHT);
+
+  const rD = rImg.data;
+  const mD = mImg.data;
+  const bD = bImg.data;
+
+  for (let y = 0; y < WORLD_HEIGHT; y++) {
+    for (let x = 0; x < WORLD_WIDTH; x++) {
+      const surf = track.groundSurface[y * WORLD_WIDTH + x] as SurfaceType;
+      const n = hash2(x, y, 83);
+      const o = (y * WORLD_WIDTH + x) * 4;
+      const sy = y;
+
+      let rough = 232; // matte default (grass/wall)
+      let metal = 0;
+      let bump = 135 + Math.round((n - 0.5) * 32);
+
+      switch (surf) {
+        case SurfaceType.Water: {
+          // Mirror-glossy animated-feel water crossing!
+          const ripple = ((x * 2 + sy * 3) % 14 < 2) ? 14 : 0;
+          rough = 18 + ripple;
+          metal = 118;
+          bump = 68 + ripple * 2;
+          break;
+        }
+        case SurfaceType.WetTarmac: {
+          // Rain-slicked specular asphalt with subtle dry/wet puddle patches!
+          const puddle = Math.sin(x * 0.11 + sy * 0.08) + Math.cos(x * 0.07 - sy * 0.12) > 0.35;
+          rough = puddle ? 34 : 78;
+          metal = puddle ? 72 : 28;
+          bump = 112 + Math.round((n - 0.5) * 18);
+          break;
+        }
+        case SurfaceType.Snow: {
+          // Glinting icy tracks + sparkly snow crust
+          const icy = n > 0.62;
+          rough = icy ? 42 : 165;
+          metal = icy ? 58 : 8;
+          bump = icy ? 110 : 148 + Math.round((n - 0.5) * 26);
+          break;
+        }
+        case SurfaceType.Mud: {
+          // Glossy wet mud puddles contrasting with rough chunky dirt
+          const puddle = Math.sin(x * 0.14 + sy * 0.09) + Math.cos(x * 0.08 - sy * 0.16) > 0.95;
+          rough = puddle ? 52 : 215;
+          metal = puddle ? 56 : 0;
+          bump = puddle ? 80 : 142 + Math.round((n - 0.5) * 48);
+          break;
+        }
+        case SurfaceType.Oil: {
+          rough = 14;
+          metal = 145;
+          bump = 96;
+          break;
+        }
+        case SurfaceType.Tarmac: {
+          rough = 158 + Math.round((n - 0.5) * 24);
+          metal = 12;
+          bump = 118 + Math.round((n - 0.5) * 16);
+          break;
+        }
+        case SurfaceType.Gravel: {
+          rough = 228 + Math.round((n - 0.5) * 20);
+          metal = 0;
+          bump = 132 + Math.round((n - 0.5) * 62);
+          break;
+        }
+        default: {
+          rough = 236;
+          metal = 0;
+          bump = 154 + Math.round((n - 0.5) * 34);
+          break;
+        }
+      }
+
+      rD[o] = rD[o + 1] = rD[o + 2] = Math.max(0, Math.min(255, rough));
+      rD[o + 3] = 255;
+
+      mD[o] = mD[o + 1] = mD[o + 2] = Math.max(0, Math.min(255, metal));
+      mD[o + 3] = 255;
+
+      bD[o] = bD[o + 1] = bD[o + 2] = Math.max(0, Math.min(255, bump));
+      bD[o + 3] = 255;
+    }
+  }
+
+  rCtx.putImageData(rImg, 0, 0);
+  mCtx.putImageData(mImg, 0, 0);
+  bCtx.putImageData(bImg, 0, 0);
+
+  const mkTex = (c: HTMLCanvasElement): THREE.CanvasTexture => {
+    const t = new THREE.CanvasTexture(c);
+    t.magFilter = THREE.NearestFilter;
+    t.minFilter = THREE.LinearFilter;
+    return t;
+  };
+
+  return {
+    roughTex: mkTex(rCan),
+    metalTex: mkTex(mCan),
+    bumpTex: mkTex(bCan),
+  };
+}
+
+/** Helper: push a flat-shaded quad (2 triangles) with shared exact vertices and crisp vertex color */
+function pushQuad(
+  positions: number[],
+  colors: number[],
+  p0: [number, number, number],
+  p1: [number, number, number],
+  p2: [number, number, number],
+  p3: [number, number, number],
+  col: THREE.Color,
+  shade = 1.0,
+): void {
+  const r = col.r * shade;
+  const g = col.g * shade;
+  const b = col.b * shade;
+  // tri 1: p0, p1, p2 | tri 2: p0, p2, p3
+  positions.push(
+    p0[0], p0[1], p0[2],
+    p1[0], p1[1], p1[2],
+    p2[0], p2[1], p2[2],
+    p0[0], p0[1], p0[2],
+    p2[0], p2[1], p2[2],
+    p3[0], p3[1], p3[2],
+  );
+  for (let k = 0; k < 6; k++) {
+    colors.push(r, g, b);
+  }
+}
+
+/**
+ * Build ONE seamless, mitered, zero-overlap 3D guardrail ribbon mesh for both left & right track sides!
+ * Eliminates all overlapping boxes, jutting corners, and z-fighting flicker at spline joints.
+ */
+function buildSeamlessBarrierRibbon(track: BakedTrack): { mesh: THREE.Mesh; geo: THREE.BufferGeometry; mat: THREE.Material } {
+  const nodes = track.nodes;
+  const n = nodes.length;
+  const step = 2; // 180 clean cross-sections around the loop
+  const count = Math.floor(n / step);
+
+  const [hexA, hexB] =
+    track.def.biome === 'forest'
+      ? [0xa66f3e, 0x7d502a]
+      : track.def.biome === 'highland'
+        ? [0x929ca6, 0x707a85]
+        : [0xe63c32, 0xf2f5fa];
+  const colA = new THREE.Color(hexA);
+  const colB = new THREE.Color(hexB);
+
+  const positions: number[] = [];
+  const colors: number[] = [];
+
+  for (const side of [-1, 1]) {
+    // Precompute clean inner/outer rail cross-sections & validity at each station
+    interface RailStation {
+      valid: boolean;
+      ix: number;
+      iz: number;
+      ox: number;
+      oz: number;
+      yBot: number;
+      yTop: number;
+    }
+
+    const stations: RailStation[] = [];
+    for (let s = 0; s < count; s++) {
+      const idx = (s * step) % n;
+      const nd = nodes[idx];
+      const brInfo = getBridgeElevation(track, idx);
+      const onBridge = brInfo.onBridge;
+      const innerOff = nd.halfWidth + (onBridge ? 0.4 : 1.0);
+      const outerOff = innerOff + 2.4;
+
+      const ix = nd.x + nd.nx * side * innerOff;
+      const iz = nd.y + nd.ny * side * innerOff;
+      const ox = nd.x + nd.nx * side * outerOff;
+      const oz = nd.y + nd.ny * side * outerOff;
+
+      // On ground level, skip stations that fall inside another crossing road (underpass openings!)
+      let valid = true;
+      if (!onBridge) {
+        const mx = Math.max(0, Math.min(WORLD_WIDTH - 1, Math.round((ix + ox) * 0.5)));
+        const my = Math.max(0, Math.min(WORLD_HEIGHT - 1, Math.round((iz + oz) * 0.5)));
+        if (track.groundSurface[my * WORLD_WIDTH + mx] !== SurfaceType.Wall) {
+          valid = false;
+        }
+      }
+
+      const railH = onBridge ? 3.2 : 2.6;
+      const baseH = onBridge
+        ? brInfo.height
+        : sampleTerrainHeight(track.def.biome, (ix + ox) * 0.5, (iz + oz) * 0.5);
+      stations.push({
+        valid,
+        ix,
+        iz,
+        ox,
+        oz,
+        yBot: onBridge ? baseH - 0.6 : baseH - 1.5,
+        yTop: baseH + railH,
+      });
+    }
+
+    // Clamp sharp inner-hairpin foldovers so consecutive stations never twist backward!
+    for (let s = 0; s < count; s++) {
+      const cur = stations[s];
+      const next = stations[(s + 1) % count];
+      if (!cur.valid || !next.valid) continue;
+      const nd = nodes[(s * step) % n];
+      const stepDx = next.ix - cur.ix;
+      const stepDz = next.iz - cur.iz;
+      // If inner rail point stepped backward along the road tangent (super tight inner hairpin), snap/skip overlap
+      if (stepDx * nd.tx + stepDz * nd.ty < 0.5) {
+        next.ix = cur.ix;
+        next.iz = cur.iz;
+        next.ox = cur.ox;
+        next.oz = cur.oz;
+      }
+    }
+
+    // Emit seamless shared-vertex quads for every valid run!
+    for (let s = 0; s < count; s++) {
+      const a = stations[s];
+      const b = stations[(s + 1) % count];
+      if (!a.valid || !b.valid) continue;
+      if (Math.hypot(b.ix - a.ix, b.iz - a.iz) < 0.05) continue;
+
+      const col = (s & 1) === 0 ? colA : colB;
+      const aInBot: [number, number, number] = [a.ix, a.yBot, a.iz];
+      const aInTop: [number, number, number] = [a.ix, a.yTop, a.iz];
+      const aOutBot: [number, number, number] = [a.ox, a.yBot, a.oz];
+      const aOutTop: [number, number, number] = [a.ox, a.yTop, a.oz];
+
+      const bInBot: [number, number, number] = [b.ix, b.yBot, b.iz];
+      const bInTop: [number, number, number] = [b.ix, b.yTop, b.iz];
+      const bOutBot: [number, number, number] = [b.ox, b.yBot, b.oz];
+      const bOutTop: [number, number, number] = [b.ox, b.yTop, b.oz];
+
+      // Orient winding consistently for left (-1) vs right (+1) side so normals face outward!
+      if (side === 1) {
+        pushQuad(positions, colors, aInTop, aOutTop, bOutTop, bInTop, col, 1.0); // Top face
+        pushQuad(positions, colors, aInBot, aInTop, bInTop, bInBot, col, 0.88); // Track-facing inner face
+        pushQuad(positions, colors, bOutBot, bOutTop, aOutTop, aOutBot, col, 0.72); // Outer face
+      } else {
+        pushQuad(positions, colors, aOutTop, aInTop, bInTop, bOutTop, col, 1.0); // Top face
+        pushQuad(positions, colors, bInBot, bInTop, aInTop, aInBot, col, 0.88); // Track-facing inner face
+        pushQuad(positions, colors, aOutBot, aOutTop, bOutTop, bOutBot, col, 0.72); // Outer face
+      }
+
+      // Cap exposed ends cleanly where a barrier breaks at an underpass opening
+      const prev = stations[(s - 1 + count) % count];
+      const after = stations[(s + 2) % count];
+      if (!prev.valid) {
+        if (side === 1) pushQuad(positions, colors, aOutBot, aOutTop, aInTop, aInBot, col, 0.8);
+        else pushQuad(positions, colors, aInBot, aInTop, aOutTop, aOutBot, col, 0.8);
+      }
+      if (!after.valid) {
+        if (side === 1) pushQuad(positions, colors, bInBot, bInTop, bOutTop, bOutBot, col, 0.8);
+        else pushQuad(positions, colors, bOutBot, bOutTop, bInTop, bInBot, col, 0.8);
+      }
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.computeVertexNormals();
+
+  const mat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.65,
+    metalness: 0.08,
+    flatShading: true,
+  });
+
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  return { mesh, geo, mat };
+}
+
+/**
+ * Build seamless, zero-overlap arched 3D bridge deck ribbons with crisp pixel-art plank/tarmac texture!
+ */
+function buildSeamlessBridges(track: BakedTrack, group: THREE.Group, disposables: Array<{ dispose: () => void }>): void {
+  if (track.bridges.length === 0) return;
+
+  const nodes = track.nodes;
+  const n = nodes.length;
+
+  // Generate crisp 8-bit bridge deck texture (wooden planks or tarmac with center dashed line)
+  const makeDeckTex = (wood: boolean): THREE.CanvasTexture => {
+    const c = document.createElement('canvas');
+    c.width = 64;
+    c.height = 64;
+    const ctx = c.getContext('2d')!;
+    if (wood) {
+      for (let y = 0; y < 64; y++) {
+        const seam = y % 8 === 0;
+        const plank = (y >> 3) & 1;
+        for (let x = 0; x < 64; x++) {
+          const grain = (hash2(x, y, 42) - 0.5) * 18;
+          const r = seam ? 72 : (plank ? 156 : 138) + grain;
+          const g = seam ? 46 : (plank ? 104 : 90) + grain * 0.7;
+          const b = seam ? 24 : (plank ? 58 : 48) + grain * 0.5;
+          ctx.fillStyle = `rgb(${Math.round(r)},${Math.round(g)},${Math.round(b)})`;
+          ctx.fillRect(x, y, 1, 1);
+        }
+      }
+    } else {
+      for (let y = 0; y < 64; y++) {
+        for (let x = 0; x < 64; x++) {
+          const grain = (hash2(x, y, 77) - 0.5) * 14;
+          const isStripe = Math.abs(x - 32) < 2 && (y % 16) < 9;
+          const isEdge = x < 3 || x >= 61;
+          ctx.fillStyle = isStripe
+            ? '#dfd598'
+            : isEdge
+              ? '#d4dce8'
+              : `rgb(${Math.round(52 + grain)},${Math.round(55 + grain)},${Math.round(64 + grain)})`;
+          ctx.fillRect(x, y, 1, 1);
+        }
+      }
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.magFilter = THREE.NearestFilter;
+    tex.minFilter = THREE.LinearFilter;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  };
+
+  const pillarMat = new THREE.MeshStandardMaterial({ color: 0x5c534a, roughness: 0.85, metalness: 0.05 });
+  disposables.push(pillarMat);
+
+  for (const br of track.bridges) {
+    const start = br.startIdx - BRIDGE_RAMP_NODES;
+    const end = br.endIdx + BRIDGE_RAMP_NODES;
+    const isWood = br.style === 'wood';
+    const deckTex = makeDeckTex(isWood);
+    const deckMat = new THREE.MeshStandardMaterial({
+      map: deckTex,
+      roughness: isWood ? 0.82 : 0.55,
+      metalness: isWood ? 0.04 : 0.12,
+    });
+    const sideMat = new THREE.MeshStandardMaterial({
+      color: isWood ? 0x6b4322 : 0x5d6575,
+      roughness: 0.8,
+      metalness: 0.08,
+      flatShading: true,
+    });
+    disposables.push(deckTex, deckMat, sideMat);
+
+    // Top surface ribbon with crisp UVs (zero overlapping slabs!)
+    const topPos: number[] = [];
+    const topUV: number[] = [];
+    const sidePos: number[] = [];
+    const thickness = 1.6;
+    let vCoord = 0;
+
+    for (let i = start; i < end; i++) {
+      const i0 = (i + n) % n;
+      const i1 = (i + 1 + n) % n;
+      const n0 = nodes[i0];
+      const n1 = nodes[i1];
+      const h0 = getBridgeElevation(track, i0).height + 0.06;
+      const h1 = getBridgeElevation(track, i1).height + 0.06;
+      const w0 = n0.halfWidth + 1.0;
+      const w1 = n1.halfWidth + 1.0;
+
+      const l0: [number, number, number] = [n0.x - n0.nx * w0, h0, n0.y - n0.ny * w0];
+      const r0: [number, number, number] = [n0.x + n0.nx * w0, h0, n0.y + n0.ny * w0];
+      const l1: [number, number, number] = [n1.x - n1.nx * w1, h1, n1.y - n1.ny * w1];
+      const r1: [number, number, number] = [n1.x + n1.nx * w1, h1, n1.y + n1.ny * w1];
+
+      const segLen = Math.hypot(n1.x - n0.x, n1.y - n0.y);
+      const vNext = vCoord + segLen / 24;
+
+      // Top deck quad (upward normal +Y)
+      topPos.push(
+        l0[0], l0[1], l0[2],
+        l1[0], l1[1], l1[2],
+        r1[0], r1[1], r1[2],
+        l0[0], l0[1], l0[2],
+        r1[0], r1[1], r1[2],
+        r0[0], r0[1], r0[2],
+      );
+      topUV.push(
+        0, vCoord,
+        0, vNext,
+        1, vNext,
+        0, vCoord,
+        1, vNext,
+        1, vCoord,
+      );
+      vCoord = vNext;
+
+      // Underside + left/right deck beams
+      const l0b: [number, number, number] = [l0[0], h0 - thickness, l0[2]];
+      const r0b: [number, number, number] = [r0[0], h0 - thickness, r0[2]];
+      const l1b: [number, number, number] = [l1[0], h1 - thickness, l1[2]];
+      const r1b: [number, number, number] = [r1[0], h1 - thickness, r1[2]];
+
+      // Underside
+      sidePos.push(
+        l0b[0], l0b[1], l0b[2], r0b[0], r0b[1], r0b[2], r1b[0], r1b[1], r1b[2],
+        l0b[0], l0b[1], l0b[2], r1b[0], r1b[1], r1b[2], l1b[0], l1b[1], l1b[2],
+      );
+      // Left apron
+      sidePos.push(
+        l0b[0], l0b[1], l0b[2], l1b[0], l1b[1], l1b[2], l1[0], l1[1], l1[2],
+        l0b[0], l0b[1], l0b[2], l1[0], l1[1], l1[2], l0[0], l0[1], l0[2],
+      );
+      // Right apron
+      sidePos.push(
+        r1b[0], r1b[1], r1b[2], r0b[0], r0b[1], r0b[2], r0[0], r0[1], r0[2],
+        r1b[0], r1b[1], r1b[2], r0[0], r0[1], r0[2], r1[0], r1[1], r1[2],
+      );
+
+      // Support pillars near bridge shoulders anchored solidly into the hillside below!
+      if ((i - start) === 7 || (end - i) === 8) {
+        for (const side of [-1, 1]) {
+          const px = n0.x + n0.nx * side * (n0.halfWidth - 1.5);
+          const pz = n0.y + n0.ny * side * (n0.halfWidth - 1.5);
+          const groundY = sampleTerrainHeight(track.def.biome, px, pz) - 2.0;
+          const pillH = Math.max(3, h0 - thickness - groundY);
+          const pGeo = new THREE.BoxGeometry(3.2, pillH, 3.2);
+          const pill = new THREE.Mesh(pGeo, pillarMat);
+          pill.position.set(px, groundY + pillH * 0.5, pz);
+          pill.castShadow = true;
+          pill.receiveShadow = true;
+          group.add(pill);
+          disposables.push(pGeo);
+        }
+      }
+    }
+
+    const topGeo = new THREE.BufferGeometry();
+    topGeo.setAttribute('position', new THREE.Float32BufferAttribute(topPos, 3));
+    topGeo.setAttribute('uv', new THREE.Float32BufferAttribute(topUV, 2));
+    topGeo.computeVertexNormals();
+    const topMesh = new THREE.Mesh(topGeo, deckMat);
+    topMesh.castShadow = true;
+    topMesh.receiveShadow = true;
+    group.add(topMesh);
+    disposables.push(topGeo);
+
+    const sideGeo = new THREE.BufferGeometry();
+    sideGeo.setAttribute('position', new THREE.Float32BufferAttribute(sidePos, 3));
+    sideGeo.computeVertexNormals();
+    const sideMesh = new THREE.Mesh(sideGeo, sideMat);
+    sideMesh.castShadow = true;
+    sideMesh.receiveShadow = true;
+    group.add(sideMesh);
+    disposables.push(sideGeo);
+  }
+}
+
+/** Build the complete 3D track environment with Minecraft-RTX PBR pixel textures, shadows & seamless geometry */
+export function buildTrack3D(track: BakedTrack): Track3DAssets {
+  const group = new THREE.Group();
+  const disposables: Array<{ dispose: () => void }> = [];
+  const atmo = getBiomeAtmosphere(track.def.biome);
+
+  // 1. Live composited 8-bit ground color texture + Pixel-Exact PBR Roughness/Metalness/Bump Maps!
+  const groundTexCanvas = document.createElement('canvas');
+  groundTexCanvas.width = WORLD_WIDTH;
+  groundTexCanvas.height = WORLD_HEIGHT;
+  const groundTexCtx = groundTexCanvas.getContext('2d')!;
+  groundTexCtx.imageSmoothingEnabled = false;
+  groundTexCtx.drawImage(track.groundCanvas, 0, 0);
+
+  const groundTexture = new THREE.CanvasTexture(groundTexCanvas);
+  groundTexture.magFilter = THREE.NearestFilter;
+  groundTexture.minFilter = THREE.LinearFilter;
+  groundTexture.colorSpace = THREE.SRGBColorSpace;
+  disposables.push(groundTexture);
+
+  const { roughTex, metalTex, bumpTex } = bakeGroundPBRMaps(track);
+  disposables.push(roughTex, metalTex, bumpTex);
+
+  // Subdivided 3D Terrain Mesh displaced by per-biome hills, climbs, valleys, and blind crests!
+  const groundGeo = new THREE.PlaneGeometry(WORLD_WIDTH, WORLD_HEIGHT, 160, 100);
+  groundGeo.rotateX(-Math.PI * 0.5);
+  const gPos = groundGeo.attributes.position as THREE.BufferAttribute;
+  const halfW = WORLD_WIDTH * 0.5;
+  const halfH = WORLD_HEIGHT * 0.5;
+  for (let i = 0; i < gPos.count; i++) {
+    const wx = gPos.getX(i) + halfW;
+    const wz = gPos.getZ(i) + halfH;
+    let wy = sampleTerrainHeight(track.def.biome, wx, wz);
+    // Subtle terrain vertex relief directly beneath road potholes & raised bumps!
+    for (let bi = 0; bi < track.roadBumps.length; bi++) {
+      const rb = track.roadBumps[bi];
+      const dx = wx - rb.x;
+      const dz = wz - rb.y;
+      const dSq = dx * dx + dz * dz;
+      const r = rb.radius * 1.15;
+      if (dSq < r * r) {
+        const w = 1 - Math.sqrt(dSq) / r;
+        const smooth = w * w * (3 - 2 * w);
+        if (rb.kind === 'pothole') wy -= smooth * 1.15 * rb.severity;
+        else if (rb.kind === 'bump') wy += smooth * 1.35 * rb.severity;
+      }
+    }
+    gPos.setY(i, wy);
+  }
+  gPos.needsUpdate = true;
+  groundGeo.computeVertexNormals();
+
+  const groundMat = new THREE.MeshStandardMaterial({
+    map: groundTexture,
+    roughnessMap: roughTex,
+    roughness: 1.0,
+    metalnessMap: metalTex,
+    metalness: 1.0,
+    bumpMap: bumpTex,
+    bumpScale: 0.95,
+    envMapIntensity: 1.65,
+  });
+  const groundMesh = new THREE.Mesh(groundGeo, groundMat);
+  groundMesh.position.set(halfW, 0, halfH);
+  groundMesh.castShadow = true;
+  groundMesh.receiveShadow = true;
+  group.add(groundMesh);
+  disposables.push(groundGeo, groundMat);
+
+  // 1b. Crisp 3D Visual Pothole Craters, Raised Dirt/Frost Bumps & Washboard Ridges along the road!
+  if (track.roadBumps.length > 0) {
+    const holeMat = new THREE.MeshStandardMaterial({
+      color: track.def.biome === 'highland' ? 0x1a2c40 : 0x1c1713,
+      roughness: track.def.biome === 'highland' ? 0.18 : 0.92,
+      metalness: track.def.biome === 'highland' ? 0.45 : 0.02,
+      flatShading: true,
+    });
+    const bumpMat = new THREE.MeshStandardMaterial({
+      color:
+        track.def.biome === 'monte'
+          ? 0xddebf7
+          : track.def.biome === 'canyon'
+            ? 0xb87446
+            : track.def.biome === 'alpine'
+              ? 0x7b7166
+              : 0x9c7b52,
+      roughness: 0.88,
+      metalness: 0.04,
+      flatShading: true,
+    });
+    const washMat = new THREE.MeshStandardMaterial({
+      color: track.def.biome === 'monte' ? 0xcce0f0 : 0xa68356,
+      roughness: 0.9,
+      metalness: 0.02,
+      flatShading: true,
+    });
+    const moundGeo = new THREE.CylinderGeometry(0.65, 1.0, 1.0, 7);
+    const holeGeo = new THREE.CylinderGeometry(0.92, 0.72, 0.32, 7);
+    const ribGeo = new THREE.BoxGeometry(1.8, 0.55, 1.0);
+    disposables.push(holeMat, bumpMat, washMat, moundGeo, holeGeo, ribGeo);
+
+    for (const rb of track.roadBumps) {
+      const ang = Math.atan2(rb.ty, rb.tx);
+      const sl = sampleTerrainSlope(track.def.biome, rb.x, rb.y, ang);
+      const holder = new THREE.Group();
+      holder.position.set(rb.x, sl.height, rb.y);
+      holder.rotation.order = 'YXZ';
+      holder.rotation.y = -ang;
+      holder.rotation.z = Math.atan(sl.forwardSlope);
+      holder.rotation.x = -Math.atan(sl.rightSlope);
+
+      if (rb.kind === 'pothole') {
+        const crater = new THREE.Mesh(holeGeo, holeMat);
+        crater.scale.set(rb.radius * 0.9, 0.75, rb.radius * 0.72);
+        crater.position.y = -0.06;
+        crater.receiveShadow = true;
+        holder.add(crater);
+      } else if (rb.kind === 'bump') {
+        const mound = new THREE.Mesh(moundGeo, bumpMat);
+        const h = 0.36 + rb.severity * 0.34;
+        mound.scale.set(rb.radius * 0.68, h, rb.radius * 0.88);
+        mound.position.y = h * 0.22;
+        mound.castShadow = true;
+        mound.receiveShadow = true;
+        holder.add(mound);
+      } else {
+        // 5 subtle low-profile washboard ripples across rough gravel/dirt!
+        const width = rb.radius * 1.45;
+        for (let k = -2; k <= 2; k++) {
+          const rib = new THREE.Mesh(ribGeo, washMat);
+          rib.scale.set(0.85, 0.45 + rb.severity * 0.22, width);
+          rib.position.set(k * 5.2, 0.08, 0);
+          rib.castShadow = true;
+          rib.receiveShadow = true;
+          holder.add(rib);
+        }
+      }
+      group.add(holder);
+    }
+  }
+
+  // Extended biome terrain skirt built strictly OUTSIDE [0..WORLD_WIDTH]x[0..WORLD_HEIGHT]
+  // with exact vertex stitching along all 4 edges so it can NEVER poke through valleys on the track!
+  const skirtMat = new THREE.MeshStandardMaterial({ color: atmo.skirtHex, roughness: 0.94, metalness: 0.0 });
+  disposables.push(skirtMat);
+  const skirtPad = 1600;
+  const addSkirtPatch = (x0: number, x1: number, z0: number, z1: number, segX: number, segZ: number): void => {
+    const geo = new THREE.PlaneGeometry(x1 - x0, z1 - z0, segX, segZ);
+    geo.rotateX(-Math.PI * 0.5);
+    const cx = (x0 + x1) * 0.5;
+    const cz = (z0 + z1) * 0.5;
+    const pos = geo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < pos.count; i++) {
+      const wx = pos.getX(i) + cx;
+      const wz = pos.getZ(i) + cz;
+      pos.setY(i, sampleTerrainHeight(track.def.biome, wx, wz));
+    }
+    pos.needsUpdate = true;
+    geo.computeVertexNormals();
+    const mesh = new THREE.Mesh(geo, skirtMat);
+    mesh.position.set(cx, 0, cz);
+    mesh.receiveShadow = true;
+    group.add(mesh);
+    disposables.push(geo);
+  };
+  // 4 exact edge-matched side strips + 4 outer corner quads (zero geometry under the playable world!)
+  addSkirtPatch(0, WORLD_WIDTH, -skirtPad, 0, 160, 10);
+  addSkirtPatch(0, WORLD_WIDTH, WORLD_HEIGHT, WORLD_HEIGHT + skirtPad, 160, 10);
+  addSkirtPatch(-skirtPad, 0, 0, WORLD_HEIGHT, 10, 100);
+  addSkirtPatch(WORLD_WIDTH, WORLD_WIDTH + skirtPad, 0, WORLD_HEIGHT, 10, 100);
+  addSkirtPatch(-skirtPad, 0, -skirtPad, 0, 10, 10);
+  addSkirtPatch(WORLD_WIDTH, WORLD_WIDTH + skirtPad, -skirtPad, 0, 10, 10);
+  addSkirtPatch(-skirtPad, 0, WORLD_HEIGHT, WORLD_HEIGHT + skirtPad, 10, 10);
+  addSkirtPatch(WORLD_WIDTH, WORLD_WIDTH + skirtPad, WORLD_HEIGHT, WORLD_HEIGHT + skirtPad, 10, 10);
+
+  // Glowing Low Side Sun Orb + Warm Atmospheric Halo!
+  const sunOrbGeo = new THREE.SphereGeometry(38, 14, 14);
+  const sunOrbMat = new THREE.MeshBasicMaterial({ color: 0xfff8dc, fog: false });
+  const sunOrb = new THREE.Mesh(sunOrbGeo, sunOrbMat);
+  sunOrb.position.set(
+    WORLD_WIDTH * 0.5 + atmo.sunDir[0] * 2.9,
+    atmo.sunDir[1] * 2.4,
+    WORLD_HEIGHT * 0.5 + atmo.sunDir[2] * 2.9,
+  );
+  group.add(sunOrb);
+  const haloGeo = new THREE.SphereGeometry(72, 12, 12);
+  const haloMat = new THREE.MeshBasicMaterial({
+    color: atmo.sunHex,
+    transparent: true,
+    opacity: 0.25,
+    fog: false,
+    depthWrite: false,
+  });
+  const sunHalo = new THREE.Mesh(haloGeo, haloMat);
+  sunHalo.position.copy(sunOrb.position);
+  group.add(sunHalo);
+  disposables.push(sunOrbGeo, sunOrbMat, haloGeo, haloMat);
+
+  // Stylized low-poly mountain ring around the wider horizon
+  const mtnMat = new THREE.MeshStandardMaterial({
+    color: atmo.mountainHex,
+    roughness: 0.88,
+    metalness: 0.04,
+    flatShading: true,
+  });
+  const snowCapMat = new THREE.MeshStandardMaterial({
+    color: 0xf0f8ff,
+    roughness: 0.35,
+    metalness: 0.1,
+    flatShading: true,
+  });
+  disposables.push(mtnMat, snowCapMat);
+  const peakCount = 38;
+  for (let i = 0; i < peakCount; i++) {
+    const a = (i / peakCount) * Math.PI * 2;
+    const dist = 940 + hash2(i, 7, 19) * 240;
+    const rad = 110 + hash2(i, 13, 23) * 85;
+    const h = 140 + hash2(i, 29, 31) * 165;
+    const coneGeo = new THREE.ConeGeometry(rad, h, 5);
+    const peak = new THREE.Mesh(coneGeo, mtnMat);
+    peak.position.set(WORLD_WIDTH * 0.5 + Math.cos(a) * dist, h * 0.45 - 2, WORLD_HEIGHT * 0.5 + Math.sin(a) * dist);
+    peak.rotation.y = hash2(i, 41, 43) * Math.PI;
+    group.add(peak);
+    disposables.push(coneGeo);
+
+    if (atmo.mountainSnowCap) {
+      const capGeo = new THREE.ConeGeometry(rad * 0.36, h * 0.36, 5);
+      const cap = new THREE.Mesh(capGeo, snowCapMat);
+      cap.position.y = h * 0.33;
+      peak.add(cap);
+      disposables.push(capGeo);
+    }
+  }
+
+  // 2. Seamless Zero-Overlap 3D Extruded Guardrail Ribbon!
+  const barrier = buildSeamlessBarrierRibbon(track);
+  group.add(barrier.mesh);
+  disposables.push(barrier.geo, barrier.mat);
+
+  // 3. Seamless Zero-Overlap Arched 3D Bridge Decks!
+  buildSeamlessBridges(track, group, disposables);
+
+  // 4. Real 3D Wedge Jump Ramps!
+  const rampMat = new THREE.MeshStandardMaterial({ color: 0xb5753b, roughness: 0.78, metalness: 0.05 });
+  const rampStripeMat = new THREE.MeshStandardMaterial({
+    color: 0xffe252,
+    emissive: 0x664d00,
+    emissiveIntensity: 0.4,
+    roughness: 0.4,
+  });
+  disposables.push(rampMat, rampStripeMat);
+
+  for (const rp of track.ramps) {
+    const rampAngle = Math.atan2(rp.ty, rp.tx);
+    const rSlope = sampleTerrainSlope(track.def.biome, rp.x, rp.y, rampAngle);
+    const rampGroup = new THREE.Group();
+    rampGroup.position.set(rp.x, rSlope.height - 0.45, rp.y);
+    rampGroup.rotation.order = 'YXZ';
+    rampGroup.rotation.y = -rampAngle;
+    rampGroup.rotation.z = Math.atan(rSlope.forwardSlope);
+    rampGroup.rotation.x = -Math.atan(rSlope.rightSlope);
+
+    const shape = new THREE.Shape();
+    shape.moveTo(-rp.halfLen, 0);
+    shape.lineTo(rp.halfLen, 0);
+    shape.lineTo(rp.halfLen, 5.2);
+    shape.closePath();
+
+    const wedgeGeo = new THREE.ExtrudeGeometry(shape, {
+      depth: rp.halfWidth * 2,
+      bevelEnabled: false,
+    });
+    wedgeGeo.translate(0, 0, -rp.halfWidth);
+    const wedge = new THREE.Mesh(wedgeGeo, rampMat);
+    wedge.castShadow = true;
+    wedge.receiveShadow = true;
+    rampGroup.add(wedge);
+    disposables.push(wedgeGeo);
+
+    const slopeAngle = Math.atan2(5.2, rp.halfLen * 2);
+    for (const cx of [-rp.halfLen * 0.4, 0, rp.halfLen * 0.45]) {
+      const stripGeo = new THREE.BoxGeometry(2.6, 0.25, rp.halfWidth * 1.45);
+      const strip = new THREE.Mesh(stripGeo, rampStripeMat);
+      const frac = (cx + rp.halfLen) / (rp.halfLen * 2);
+      strip.position.set(cx, frac * 5.2 + 0.14, 0);
+      strip.rotation.z = slopeAngle;
+      rampGroup.add(strip);
+      disposables.push(stripGeo);
+    }
+    const lipGeo = new THREE.BoxGeometry(1.4, 0.35, rp.halfWidth * 2.02);
+    const lip = new THREE.Mesh(lipGeo, rampStripeMat);
+    lip.position.set(rp.halfLen - 0.5, 5.25, 0);
+    rampGroup.add(lip);
+    disposables.push(lipGeo);
+
+    group.add(rampGroup);
+  }
+
+  // 5. 3D Start/Finish Overhead Rally Gantry with glowing emissive countdown lights!
+  const sn = track.startNode;
+  const snH = sampleTerrainHeight(track.def.biome, sn.x, sn.y);
+  const gantry = new THREE.Group();
+  gantry.position.set(sn.x, snH - 0.5, sn.y);
+  gantry.rotation.y = -Math.atan2(sn.ty, sn.tx);
+
+  const postMat = new THREE.MeshStandardMaterial({ color: 0x222c40, roughness: 0.45, metalness: 0.45 });
+  const bannerMat = new THREE.MeshStandardMaterial({ color: 0xd93829, roughness: 0.42, metalness: 0.15 });
+  const bannerTrimMat = new THREE.MeshStandardMaterial({ color: 0xffd54f, roughness: 0.3, metalness: 0.35 });
+  disposables.push(postMat, bannerMat, bannerTrimMat);
+
+  const gHalfW = sn.halfWidth + 4.5;
+  const postGeo = new THREE.BoxGeometry(3.0, 20, 3.0);
+  for (const pz of [-gHalfW, gHalfW]) {
+    const post = new THREE.Mesh(postGeo, postMat);
+    post.position.set(0, 6.2, pz);
+    post.castShadow = true;
+    post.receiveShadow = true;
+    gantry.add(post);
+  }
+  const crossGeo = new THREE.BoxGeometry(3.4, 4.2, gHalfW * 2 + 3.5);
+  const cross = new THREE.Mesh(crossGeo, bannerMat);
+  cross.position.set(0, 14.2, 0);
+  cross.castShadow = true;
+  gantry.add(cross);
+  const trimGeo = new THREE.BoxGeometry(3.6, 0.7, gHalfW * 2 + 3.6);
+  const trimTop = new THREE.Mesh(trimGeo, bannerTrimMat);
+  trimTop.position.set(0, 16.2, 0);
+  gantry.add(trimTop);
+  disposables.push(postGeo, crossGeo, trimGeo);
+
+  const gantryLights: THREE.MeshStandardMaterial[] = [];
+  const lampGeo = new THREE.BoxGeometry(0.8, 2.0, 2.0);
+  disposables.push(lampGeo);
+  for (let b = 0; b < 3; b++) {
+    const mat = new THREE.MeshStandardMaterial({
+      color: 0x2c3445,
+      emissive: 0x000000,
+      emissiveIntensity: 2.2,
+      roughness: 0.2,
+    });
+    gantryLights.push(mat);
+    disposables.push(mat);
+    const lamp = new THREE.Mesh(lampGeo, mat);
+    lamp.position.set(-1.9, 14.2, (b - 1) * 4.5);
+    gantry.add(lamp);
+  }
+  group.add(gantry);
+
+  // 6. 3D Hairpin Chevron Signs
+  const nodes = track.nodes;
+  const n = nodes.length;
+  const signPostMat = new THREE.MeshStandardMaterial({ color: 0x262e3d, roughness: 0.5, metalness: 0.4 });
+  const signYellowMat = new THREE.MeshStandardMaterial({
+    color: 0xffd54f,
+    emissive: 0x5c4400,
+    emissiveIntensity: 0.45,
+    roughness: 0.35,
+  });
+  const signRedMat = new THREE.MeshStandardMaterial({
+    color: 0xff4c3b,
+    emissive: 0x5c1108,
+    emissiveIntensity: 0.45,
+    roughness: 0.35,
+  });
+  disposables.push(signPostMat, signYellowMat, signRedMat);
+
+  let lastSign = -24;
+  for (let i = 0; i < n; i += 6) {
+    const nd = nodes[i];
+    if (nd.bridge) continue;
+    if (Math.abs(nd.curvature) > 0.32 && i - lastSign >= 20) {
+      const signSide = nd.curvature > 0 ? -1 : 1;
+      const sx = nd.x + nd.nx * signSide * (nd.halfWidth + 9.5);
+      const sz = nd.y + nd.ny * signSide * (nd.halfWidth + 9.5);
+      const px = Math.round(sx);
+      const py = Math.round(sz);
+      if (px > 12 && px < WORLD_WIDTH - 12 && py > 12 && py < WORLD_HEIGHT - 12) {
+        if (track.groundSurface[py * WORLD_WIDTH + px] === SurfaceType.Wall) {
+          const sGroup = new THREE.Group();
+          const signH = sampleTerrainHeight(track.def.biome, sx, sz);
+          sGroup.position.set(sx, signH - 0.6, sz);
+          sGroup.rotation.y = -Math.atan2(nd.ty, nd.tx);
+          const pGeo = new THREE.BoxGeometry(0.9, 6.2, 0.9);
+          const pMesh = new THREE.Mesh(pGeo, signPostMat);
+          pMesh.position.y = 3.1;
+          pMesh.castShadow = true;
+          sGroup.add(pMesh);
+          const bGeo = new THREE.BoxGeometry(8.2, 3.2, 1.0);
+          const bMesh = new THREE.Mesh(bGeo, nd.curvature < 0 ? signYellowMat : signRedMat);
+          bMesh.position.y = 6.2;
+          bMesh.castShadow = true;
+          sGroup.add(bMesh);
+          group.add(sGroup);
+          disposables.push(pGeo, bGeo);
+          lastSign = i;
+        }
+      }
+    }
+  }
+
+  // 7. 3D Shadow-Casting Voxel/Low-Poly Pine Trees & Canyon Boulders across the full 1024x640 world!
+  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5c3c22, roughness: 0.92, metalness: 0 });
+  const pineMat = new THREE.MeshStandardMaterial({
+    color: track.def.biome === 'monte' ? 0x2c6154 : track.def.biome === 'forest' ? 0x1c692a : 0x298537,
+    roughness: 0.86,
+    metalness: 0,
+    flatShading: true,
+  });
+  const snowTreeMat = new THREE.MeshStandardMaterial({
+    color: 0xe6f4ff,
+    roughness: 0.38,
+    metalness: 0.08,
+    flatShading: true,
+  });
+  const boulderMat = new THREE.MeshStandardMaterial({
+    color: 0xb5693d,
+    roughness: 0.88,
+    metalness: 0.04,
+    flatShading: true,
+  });
+  disposables.push(trunkMat, pineMat, snowTreeMat, boulderMat);
+
+  const trunkGeo = new THREE.CylinderGeometry(1.3, 1.8, 5.5, 6);
+  const cone1Geo = new THREE.ConeGeometry(6.5, 13, 6);
+  const cone2Geo = new THREE.ConeGeometry(4.8, 9.5, 6);
+  const rockGeo = new THREE.DodecahedronGeometry(6.2, 0);
+  disposables.push(trunkGeo, cone1Geo, cone2Geo, rockGeo);
+
+  for (let gy = 20; gy < WORLD_HEIGHT - 16; gy += 28) {
+    for (let gx = 20; gx < WORLD_WIDTH - 16; gx += 28) {
+      const jx = gx + (hash2(gx, gy, 301) - 0.5) * 14;
+      const jz = gy + (hash2(gx, gy, 307) - 0.5) * 14;
+      if (jx < 12 || jx >= WORLD_WIDTH - 12 || jz < 12 || jz >= WORLD_HEIGHT - 12) continue;
+
+      let minRoadDist = 999;
+      for (let i = 0; i < n; i += 4) {
+        const d = Math.hypot(jx - nodes[i].x, jz - nodes[i].y) - nodes[i].halfWidth;
+        if (d < minRoadDist) minRoadDist = d;
+      }
+
+      if (minRoadDist > 18 && hash2(gx, gy, 313) > 0.38) {
+        const sc = 0.85 + hash2(gx, gy, 317) * 0.65;
+        const th = sampleTerrainHeight(track.def.biome, jx, jz);
+        if (track.def.biome === 'canyon') {
+          const rock = new THREE.Mesh(rockGeo, boulderMat);
+          rock.position.set(jx, th + 2.2 * sc, jz);
+          rock.scale.set(sc * 1.15, sc * 0.85, sc);
+          rock.rotation.set(hash2(gx, gy, 11), hash2(gx, gy, 17), 0);
+          rock.castShadow = true;
+          rock.receiveShadow = true;
+          group.add(rock);
+        } else {
+          const tree = new THREE.Group();
+          tree.position.set(jx, th - 0.9, jz);
+          tree.scale.setScalar(sc);
+          const tr = new THREE.Mesh(trunkGeo, trunkMat);
+          tr.position.y = 2.7;
+          tr.castShadow = true;
+          tree.add(tr);
+          const c1 = new THREE.Mesh(cone1Geo, pineMat);
+          c1.position.y = 10.2;
+          c1.castShadow = true;
+          c1.receiveShadow = true;
+          tree.add(c1);
+          const c2 = new THREE.Mesh(cone2Geo, track.def.biome === 'monte' ? snowTreeMat : pineMat);
+          c2.position.y = 16.5;
+          c2.castShadow = true;
+          tree.add(c2);
+          group.add(tree);
+        }
+      }
+    }
+  }
+
+  // 8. 3D Shadow-Casting Spectators
+  const spectatorMeshes: Array<{ mesh: THREE.Mesh; baseY: number; phase: number }> = [];
+  const specBodyGeo = new THREE.BoxGeometry(2.0, 3.2, 2.0);
+  const specHeadGeo = new THREE.BoxGeometry(1.5, 1.5, 1.5);
+  const headMat = new THREE.MeshStandardMaterial({ color: 0xffd5b0, roughness: 0.7 });
+  disposables.push(specBodyGeo, specHeadGeo, headMat);
+
+  for (const sp of track.spectators) {
+    const sMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(sp.color).getHex(), roughness: 0.7 });
+    disposables.push(sMat);
+    const body = new THREE.Mesh(specBodyGeo, sMat);
+    const baseY = sampleTerrainHeight(track.def.biome, sp.x, sp.y) + 1.5;
+    body.position.set(sp.x, baseY, sp.y);
+    body.castShadow = true;
+    const head = new THREE.Mesh(specHeadGeo, headMat);
+    head.position.y = 2.3;
+    head.castShadow = true;
+    body.add(head);
+    group.add(body);
+    spectatorMeshes.push({ mesh: body, baseY, phase: sp.phase });
+  }
+
+  return {
+    group,
+    groundTexCanvas,
+    groundTexCtx,
+    groundTexture,
+    gantryLights,
+    spectatorMeshes,
+    disposables,
+  };
+}
+
+/** Build spinning metallic gold 3D Wrench pickup */
+export function createWrenchMesh3D(): THREE.Group {
+  const g = new THREE.Group();
+  const goldMat = new THREE.MeshStandardMaterial({
+    color: 0xffd13b,
+    emissive: 0x6e4700,
+    emissiveIntensity: 0.55,
+    roughness: 0.16,
+    metalness: 0.88,
+  });
+  const bar = new THREE.Mesh(new THREE.BoxGeometry(6.8, 1.4, 1.8), goldMat);
+  bar.castShadow = true;
+  g.add(bar);
+  for (const sx of [-3.6, 3.6]) {
+    const jaw = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.6, 3.6), goldMat);
+    jaw.position.x = sx;
+    jaw.castShadow = true;
+    g.add(jaw);
+  }
+  return g;
+}
+
+/** Build 3D Rescue Helicopter with spinning rotor & shadows */
+export function createHelicopterMesh3D(): { root: THREE.Group; rotor: THREE.Group } {
+  const root = new THREE.Group();
+  const yellowMat = new THREE.MeshStandardMaterial({ color: 0xf2c94c, roughness: 0.3, metalness: 0.25 });
+  const redMat = new THREE.MeshStandardMaterial({ color: 0xd93829, roughness: 0.3, metalness: 0.25 });
+  const glassMat = new THREE.MeshStandardMaterial({ color: 0x7cd4ff, roughness: 0.1, metalness: 0.7 });
+  const darkMat = new THREE.MeshStandardMaterial({ color: 0x222836, roughness: 0.5, metalness: 0.4 });
+
+  const body = new THREE.Mesh(new THREE.BoxGeometry(11, 5.5, 6), yellowMat);
+  body.castShadow = true;
+  root.add(body);
+  const stripe = new THREE.Mesh(new THREE.BoxGeometry(11.2, 1.8, 6.2), redMat);
+  root.add(stripe);
+  const canopy = new THREE.Mesh(new THREE.BoxGeometry(3.5, 3.2, 5.2), glassMat);
+  canopy.position.set(4.5, 0.5, 0);
+  root.add(canopy);
+  const tail = new THREE.Mesh(new THREE.BoxGeometry(9.5, 1.8, 1.8), redMat);
+  tail.position.set(-9.5, 0.8, 0);
+  tail.castShadow = true;
+  root.add(tail);
+  const fin = new THREE.Mesh(new THREE.BoxGeometry(2.0, 4.5, 0.9), yellowMat);
+  fin.position.set(-13.8, 2.2, 0);
+  root.add(fin);
+
+  const rotor = new THREE.Group();
+  rotor.position.y = 3.8;
+  const blade1 = new THREE.Mesh(new THREE.BoxGeometry(22, 0.35, 1.2), darkMat);
+  const blade2 = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.35, 22), darkMat);
+  blade1.castShadow = true;
+  blade2.castShadow = true;
+  rotor.add(blade1, blade2);
+  root.add(rotor);
+
+  // Visible rescue tow winch cable hanging from belly down to the car!
+  const cableMat = new THREE.MeshStandardMaterial({ color: 0xd0d8e4, roughness: 0.4, metalness: 0.7 });
+  const cable = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 12.5, 6), cableMat);
+  cable.position.y = -7.2;
+  root.add(cable);
+
+  return { root, rotor };
+}
+
+/** Build 3D Swirling Dust Devil Tornado */
+export function createTornadoMesh3D(): { root: THREE.Group; rings: THREE.Mesh[] } {
+  const root = new THREE.Group();
+  const rings: THREE.Mesh[] = [];
+  const specs = [
+    { y: 2, r: 3.5, col: 0x9e6b43 },
+    { y: 6, r: 5.2, col: 0xba8456 },
+    { y: 10.5, r: 7.2, col: 0xd6a476 },
+    { y: 15.5, r: 9.5, col: 0xecc79e },
+  ];
+  for (const s of specs) {
+    const mat = new THREE.MeshStandardMaterial({ color: s.col, roughness: 0.92, transparent: true, opacity: 0.86 });
+    const mesh = new THREE.Mesh(new THREE.CylinderGeometry(s.r * 1.15, s.r * 0.8, 4.2, 8), mat);
+    mesh.position.y = s.y;
+    mesh.castShadow = true;
+    root.add(mesh);
+    rings.push(mesh);
+  }
+  return { root, rings };
+}
+
+/** Build crisp 3D Orange Rally Traffic Cone with reflective white band */
+export function createConeMesh3D(): THREE.Group {
+  const g = new THREE.Group();
+  const baseMat = new THREE.MeshStandardMaterial({ color: 0x1e222b, roughness: 0.85 });
+  const orangeMat = new THREE.MeshStandardMaterial({ color: 0xff5a1f, roughness: 0.45, emissive: 0x3b0f00 });
+  const stripeMat = new THREE.MeshStandardMaterial({ color: 0xf4f8ff, roughness: 0.25, emissive: 0x22262e });
+
+  const base = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.55, 3.4), baseMat);
+  base.position.y = 0.28;
+  base.castShadow = true;
+  g.add(base);
+
+  const body = new THREE.Mesh(new THREE.ConeGeometry(1.35, 3.8, 6), orangeMat);
+  body.position.y = 2.2;
+  body.castShadow = true;
+  g.add(body);
+
+  const band = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.96, 0.95, 6), stripeMat);
+  band.position.y = 2.2;
+  g.add(band);
+
+  return g;
+}
+
+/** Build 3D Golden Straw Hay Bale with twine straps */
+export function createHayBaleMesh3D(): THREE.Group {
+  const g = new THREE.Group();
+  const hayMat = new THREE.MeshStandardMaterial({ color: 0xe3b842, roughness: 0.94, flatShading: true });
+  const twineMat = new THREE.MeshStandardMaterial({ color: 0x6b4420, roughness: 0.9 });
+
+  const bale = new THREE.Mesh(new THREE.BoxGeometry(6.8, 3.8, 4.6), hayMat);
+  bale.position.y = 1.9;
+  bale.castShadow = true;
+  bale.receiveShadow = true;
+  g.add(bale);
+
+  for (const sx of [-1.8, 1.8]) {
+    const strap = new THREE.Mesh(new THREE.BoxGeometry(0.45, 3.92, 4.72), twineMat);
+    strap.position.set(sx, 1.9, 0);
+    g.add(strap);
+  }
+  return g;
+}
