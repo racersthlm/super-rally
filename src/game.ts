@@ -14,6 +14,14 @@ import {
   updateWrenches,
 } from './engine/physics';
 import { InputManager } from './input/inputManager';
+import { RemoteCarInterpolator } from './net/interpolator';
+import {
+  generateRoomCode,
+  MAX_ONLINE_PLAYERS,
+  P2PMultiplayerClient,
+  sanitizeRoomCode,
+} from './net/p2pClient';
+import { CarTelemetryPacket, NetControlMessage, RaceSlotAssignment } from './net/protocol';
 import { RaceHUD } from './render/raceHud';
 import { GameRenderer, RenderContextState } from './render/renderer';
 import { Renderer3D } from './render3d/renderer3d';
@@ -40,6 +48,7 @@ import {
 } from './types';
 
 const BEST_LAPS_KEY = 'super_rally_sprint_best_laps_v1';
+const DRIVER_NAME_KEY = 'super_rally_sprint_driver_name_v1';
 const STAGE_POINTS = [10, 6, 4, 2];
 const STAGE_BONUS_WRENCHES = [3, 2, 1, 1];
 const UPGRADE_COST = 2;
@@ -53,6 +62,15 @@ const UPGRADE_META: Array<{ key: UpgradeKey; label: string; desc: string }> = [
   { key: 'turbo', label: 'TURBO ACCEL', desc: 'Explosive hairpin exits & quicker crash recovery' },
   { key: 'topSpeed', label: 'TOP SPEED', desc: 'Higher straightaway velocity on tarmac & gravel' },
 ];
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 
 function formatTime(sec: number | null): string {
   if (sec === null || !Number.isFinite(sec)) return '--:--.-';
@@ -71,6 +89,19 @@ export class RallyGame {
   private readonly sound: SoundEngine;
   private readonly input: InputManager;
   private readonly overlay: HTMLElement;
+  private readonly net: P2PMultiplayerClient;
+  private readonly interpolator = new RemoteCarInterpolator();
+
+  private driverName = 'Driver';
+  private onlineLocalSlot = 0;
+  private onlineRaceId = 0;
+  private lastNetSendMs = 0;
+  private readonly lastBumpSendMs = new Map<string, number>();
+  private lobbyIsPublic = true;
+  private lobbyJoinCode = '';
+  private copyLinkLabel = 'Copy Invite Link';
+  private lobbyNotice = '';
+  private onlineFinishWait = 0;
 
   private readonly trackCache = new Map<string, BakedTrack>();
   private readonly ghostCache = new Map<string, { lapTime: number; samples: GhostSample[] }>();
@@ -141,16 +172,86 @@ export class RallyGame {
     );
 
     this.loadBestLaps();
+    this.loadDriverName();
+    this.net = new P2PMultiplayerClient({
+      onLobbyChange: () => {
+        if (this.phase === 'online_lobby') {
+          const settings = this.net.getSettings();
+          if (this.net.status === 'connected' && settings.stageIdx !== this.selectedStageIdx) {
+            this.selectedStageIdx = settings.stageIdx;
+            this.setupStage(this.selectedStageIdx, true);
+          }
+          this.refreshOnlineLobbyUI();
+        }
+      },
+      onDirectoryChange: () => {
+        if (this.phase === 'online_lobby' && this.net.status !== 'connected') {
+          this.refreshOpenRoomsOnly();
+        }
+      },
+      onTelemetry: (pkt) => this.handleNetTelemetry(pkt),
+      onControl: (msg, fromPeerId) => this.handleNetControl(msg, fromPeerId),
+      onHostChanged: (isNowHost) => this.handleHostChanged(isNowHost),
+      onPeerDisconnected: (peerId) => this.handlePeerDisconnected(peerId),
+      onError: (msg) => {
+        this.lobbyNotice = msg;
+        if (this.phase === 'online_lobby') this.renderOverlay();
+      },
+    });
     this.syncCameraVisibility();
 
     // Unlock audio cleanly on any pointer/key interaction
     window.addEventListener('pointerdown', () => this.sound.unlock(), { passive: true });
     window.addEventListener('keydown', () => this.sound.unlock(), { passive: true });
 
-    // Start in live attract mode on Stage 0!
-    this.enterTitle();
+    // Check for deep-link invite URL (?room=WRC7) -> jump straight into Online Lobby!
+    const roomParam = new URLSearchParams(window.location.search).get('room');
+    const cleanInvite = roomParam ? sanitizeRoomCode(roomParam) : '';
+    if (cleanInvite.length >= 3) {
+      this.openOnlineLobby(cleanInvite);
+    } else {
+      // Start in live attract mode on Stage 0!
+      this.enterTitle();
+    }
     this.lastFrameMs = performance.now();
     this.rafId = requestAnimationFrame(this.loop);
+  }
+
+  private loadDriverName(): void {
+    try {
+      const saved = localStorage.getItem(DRIVER_NAME_KEY);
+      if (saved && saved.trim()) {
+        this.driverName = saved.trim().slice(0, 14);
+        return;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    this.driverName = `Driver-${Math.floor(100 + Math.random() * 900)}`;
+  }
+
+  private saveDriverName(name: string): void {
+    const clean = name.trim().slice(0, 14) || 'Rally Driver';
+    this.driverName = clean;
+    try {
+      localStorage.setItem(DRIVER_NAME_KEY, clean);
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  private setUrlRoomParam(code: string | null): void {
+    try {
+      const url = new URL(window.location.href);
+      if (code) {
+        url.searchParams.set('room', code);
+      } else {
+        url.searchParams.delete('room');
+      }
+      window.history.replaceState({}, '', url.toString());
+    } catch {
+      // ignore history errors
+    }
   }
 
   private loadBestLaps(): void {
@@ -480,14 +581,319 @@ export class RallyGame {
   }
 
   private enterTitle(): void {
+    if (this.net.status !== 'idle') {
+      void this.net.leaveRoom();
+    }
+    this.net.stopDirectory();
+    this.setUrlRoomParam(null);
     this.phase = 'title';
     this.droneShowcase = false;
     this.mode = 'championship';
+    this.onlineLocalSlot = 0;
     this.syncCameraVisibility();
     this.sound.updateDrivingAudio(false, 0, 0, SurfaceType.Tarmac, false);
     this.sound.setMenuMusic(true);
     this.setupStage(this.selectedStageIdx, true);
     this.renderOverlay();
+  }
+
+  private openOnlineLobby(autoJoinCode?: string): void {
+    this.sound.unlock();
+    this.phase = 'online_lobby';
+    this.droneShowcase = false;
+    this.mode = 'online';
+    this.playerCount = 1;
+    this.lobbyNotice = '';
+    this.copyLinkLabel = 'Copy Invite Link';
+    this.syncCameraVisibility();
+    this.sound.updateDrivingAudio(false, 0, 0, SurfaceType.Tarmac, false);
+    this.sound.setMenuMusic(true);
+    this.setupStage(this.selectedStageIdx, true);
+    this.net.startDirectory();
+    this.renderOverlay();
+
+    if (autoJoinCode) {
+      this.lobbyJoinCode = sanitizeRoomCode(autoJoinCode);
+      void this.joinOnlineRoom(this.lobbyJoinCode, false);
+    }
+  }
+
+  private async joinOnlineRoom(code: string, isCreate: boolean): Promise<void> {
+    const cleanCode = sanitizeRoomCode(code) || generateRoomCode();
+    this.lobbyNotice = '';
+    this.copyLinkLabel = 'Copy Invite Link';
+    this.setUrlRoomParam(cleanCode);
+    await this.net.connectRoom(cleanCode, this.driverName, {
+      isCreate,
+      isPublic: isCreate ? this.lobbyIsPublic : true,
+      stageIdx: this.selectedStageIdx,
+      preferredLivery: 0,
+    });
+    if (this.phase === 'online_lobby') {
+      this.renderOverlay();
+    }
+  }
+
+  private async leaveOnlineRoom(goToTitle = false): Promise<void> {
+    await this.net.leaveRoom();
+    this.setUrlRoomParam(null);
+    this.lobbyNotice = '';
+    this.onlineLocalSlot = 0;
+    if (goToTitle) {
+      this.enterTitle();
+    } else {
+      this.phase = 'online_lobby';
+      this.net.startDirectory();
+      this.setupStage(this.selectedStageIdx, true);
+      this.renderOverlay();
+    }
+  }
+
+  private startOnlineRaceAsHost(): void {
+    if (!this.net.isHost() || this.net.status !== 'connected') return;
+    const settings = this.net.getSettings();
+    const nextRaceId = (settings.raceId || 0) + 1;
+    const slots = this.net.buildRaceAssignments();
+    this.net.updateRoomSettings({ inRace: true, raceId: nextRaceId });
+    const msg: NetControlMessage = {
+      type: 'race_start',
+      raceId: nextRaceId,
+      stageIdx: settings.stageIdx,
+      aiFill: settings.aiFill,
+      slots,
+    };
+    this.net.sendControl(msg);
+    this.launchOnlineRace(nextRaceId, settings.stageIdx, slots);
+  }
+
+  private launchOnlineRace(raceId: number, stageIdx: number, slots: RaceSlotAssignment[]): void {
+    this.sound.unlock();
+    this.mode = 'online';
+    this.playerCount = 1;
+    this.onlineRaceId = raceId;
+    this.onlineFinishWait = 0;
+    this.lastNetSendMs = 0;
+    this.lastBumpSendMs.clear();
+    this.interpolator.reset();
+
+    const aiSkills = [0.97, 0.96, 0.93, 0.89];
+    const selfId = this.net.selfPeerId;
+    this.onlineLocalSlot = 0;
+
+    this.cars = slots.map((s, idx) => {
+      const liv = LIVERIES[s.livery % LIVERIES.length];
+      const isSelf = s.peerId !== null && s.peerId === selfId;
+      const isRemote = s.peerId !== null && s.peerId !== selfId;
+      if (isSelf) {
+        this.onlineLocalSlot = idx;
+      }
+      return {
+        id: idx,
+        name: s.name,
+        isHuman: s.peerId !== null,
+        isRemoteHuman: isRemote,
+        netPeerId: s.peerId,
+        playerSlot: isSelf ? 0 : null,
+        liveryIndex: s.livery % LIVERIES.length,
+        primaryColor: liv.hex,
+        accentColor: liv.accentHex,
+
+        x: 0,
+        y: 0,
+        prevX: 0,
+        prevY: 0,
+        prevZ: 0,
+        prevAngle: 0,
+        vx: 0,
+        vy: 0,
+        angle: 0,
+        angularVel: 0,
+        layer: 0,
+        z: 0,
+        vz: 0,
+
+        currentSurface: SurfaceType.Tarmac,
+        effectiveLateralRetention: 0.85,
+        effectiveDrag: 0.985,
+        effectiveAccel: 1,
+        effectiveMaxSpeed: 1,
+        effectiveSteer: 1,
+        handbraking: false,
+        driftIntensity: 0,
+        turboEnergy: 100,
+        turboCooldown: 0,
+        boosting: false,
+
+        spinTimer: 0,
+        rollTimer: 0,
+        rollAngle: 0,
+        rollVel: 0,
+        pitchAngle: 0,
+        pitchVel: 0,
+        airborneOffTrack: false,
+        crashTimer: 0,
+        respawnTimer: 0,
+        respawnFromX: 0,
+        respawnFromY: 0,
+        respawnToX: 0,
+        respawnToY: 0,
+        respawnAngle: 0,
+        respawnLayer: 0,
+        invulnTimer: 0,
+        smokeTimer: 0,
+        honkTimer: 0,
+        honkCooldown: 0,
+        honkText: '',
+
+        lap: 1,
+        finished: false,
+        finishTime: 0,
+        finishOrder: 0,
+        lastNodeIdx: 0,
+        checkpointStage: 0,
+        totalProgress: 0,
+        lapStartTime: 0,
+        bestLapTime: null,
+        lastLapTime: null,
+
+        points: 0,
+        wrenches: 0,
+        stageWrenches: 0,
+        upgrades: { tires: 1, suspension: 1, turbo: 1, topSpeed: 1 },
+        damage: createFreshDamage(),
+        suspension: createFreshSuspension(),
+
+        aiTargetOffset: (idx - 1.5) * 0.24,
+        aiOffsetTimer: 1 + idx * 0.4,
+        aiSkill: aiSkills[idx] ?? 0.92,
+        aiPaceMult: aiSkills[idx] ?? 0.92,
+        aiStuckTimer: 0,
+        aiMistakeTimer: 0,
+        aiMistakeKind: 'none',
+        aiMistakeDir: 1,
+      };
+    });
+
+    this.selectedStageIdx = stageIdx;
+    this.startStage(stageIdx);
+  }
+
+  private handleNetTelemetry(pkt: CarTelemetryPacket): void {
+    if (this.mode !== 'online') return;
+    if (this.phase !== 'racing' && this.phase !== 'countdown') return;
+    // Never overwrite our own locally driven car (or Host's locally simulated AI cars)
+    if (pkt.slot === this.onlineLocalSlot) return;
+    const target = this.cars[pkt.slot];
+    if (!target) return;
+    if (!target.isRemoteHuman && this.net.isHost()) return;
+    this.interpolator.pushPacket(pkt, performance.now());
+  }
+
+  private handleNetControl(msg: NetControlMessage, _fromPeerId: string): void {
+    if (msg.type === 'race_start') {
+      if (this.phase === 'online_lobby' || this.phase === 'stage_results') {
+        this.launchOnlineRace(msg.raceId, msg.stageIdx, msg.slots);
+      }
+      return;
+    }
+
+    if (msg.type === 'return_lobby') {
+      if (this.mode === 'online' && this.net.status === 'connected') {
+        this.net.setReady(false);
+        this.phase = 'online_lobby';
+        this.sound.updateDrivingAudio(false, 0, 0, SurfaceType.Tarmac, false);
+        this.sound.setMenuMusic(true);
+        this.setupStage(this.selectedStageIdx, true);
+        this.renderOverlay();
+      }
+      return;
+    }
+
+    if (this.mode !== 'online' || this.phase !== 'racing') return;
+
+    if (msg.type === 'car_bump') {
+      const target = this.cars[msg.toSlot];
+      if (!target || target.playerSlot !== 0) return;
+      if (target.crashTimer > 0 || target.respawnTimer > 0) return;
+      target.vx += msg.dvx;
+      target.vy += msg.dvy;
+      target.angularVel += msg.spinKick;
+      target.smokeTimer = Math.max(target.smokeTimer, 1.4);
+      if (msg.takedown && target.spinTimer <= 0) {
+        target.spinTimer = 0.72;
+      }
+      this.shakeAmount = Math.max(this.shakeAmount, Math.min(5.5, 2.2 + msg.impact / 28));
+      this.particles.emitCollisionBurst(target.x, target.y, 0, 0, target.layer, 14);
+      this.sound.playBump(msg.impact);
+      return;
+    }
+
+    if (msg.type === 'lap_finish' && msg.raceId === this.onlineRaceId) {
+      const car = this.cars[msg.slot];
+      if (!car || car.playerSlot === 0) return;
+      car.lap = Math.max(car.lap, msg.lap);
+      if (msg.bestLapTime !== null) {
+        car.bestLapTime =
+          car.bestLapTime === null ? msg.bestLapTime : Math.min(car.bestLapTime, msg.bestLapTime);
+      }
+      if (msg.finished && !car.finished) {
+        car.finished = true;
+        car.finishTime = msg.finishTime;
+        this.finishCounter += 1;
+      }
+    }
+  }
+
+  private handleHostChanged(isNowHost: boolean): void {
+    if (this.mode === 'online' && this.phase === 'racing' && isNowHost) {
+      // Newly promoted Host takes over AI cars seamlessly
+      for (let i = 0; i < this.cars.length; i++) {
+        if (!this.cars[i].isHuman) {
+          this.interpolator.clearSlot(i);
+        }
+      }
+      this.lapToast = { text: 'Host migrated — you are now Host', good: true, timer: 2.5 };
+    }
+    if (this.phase === 'online_lobby') {
+      this.refreshOnlineLobbyUI();
+    }
+  }
+
+  private handlePeerDisconnected(peerId: string): void {
+    if (this.mode !== 'online') return;
+    if (this.phase === 'racing' || this.phase === 'countdown') {
+      const idx = this.cars.findIndex((c) => c.netPeerId === peerId);
+      if (idx >= 0) {
+        const car = this.cars[idx];
+        const prevName = car.name;
+        car.isHuman = false;
+        car.isRemoteHuman = false;
+        car.netPeerId = null;
+        car.name = `${prevName} (AI)`;
+        if (this.net.isHost()) {
+          this.interpolator.clearSlot(idx);
+        }
+        this.lapToast = { text: `${prevName} left — AI took over`, good: false, timer: 2.4 };
+      }
+    }
+  }
+
+  private refreshOnlineLobbyUI(): void {
+    if (this.phase !== 'online_lobby') return;
+    // Never blow away an actively focused text input while the user is typing their name or room code
+    const activeTag = document.activeElement?.tagName;
+    if (activeTag === 'INPUT' && this.net.status !== 'connected') {
+      this.refreshOpenRoomsOnly();
+      return;
+    }
+    this.renderOverlay();
+  }
+
+  private refreshOpenRoomsOnly(): void {
+    const listEl = this.overlay.querySelector('#lobby-open-rooms');
+    if (!listEl) return;
+    listEl.innerHTML = this.renderOpenRoomsHtml();
+    this.bindOpenRoomButtons(listEl);
   }
 
   private setDroneShowcase(active: boolean): void {
@@ -558,15 +964,29 @@ export class RallyGame {
         this.sound.playHonk(p1.id, true);
       }
     } else if (code === 'KeyR' && (this.phase === 'racing' || this.phase === 'countdown')) {
-      this.startStage(this.currentStageIdx);
+      if (this.mode !== 'online') {
+        this.startStage(this.currentStageIdx);
+      }
     } else if (code === 'Escape' && this.phase !== 'title') {
-      this.enterTitle();
+      if (this.mode === 'online' && this.phase !== 'online_lobby' && this.net.status === 'connected') {
+        this.net.setReady(false);
+        this.phase = 'online_lobby';
+        this.sound.updateDrivingAudio(false, 0, 0, SurfaceType.Tarmac, false);
+        this.sound.setMenuMusic(true);
+        this.setupStage(this.selectedStageIdx, true);
+        this.renderOverlay();
+      } else {
+        this.enterTitle();
+      }
     }
   }
 
   private finishStage(): void {
     this.phase = 'stage_results';
     this.sound.updateDrivingAudio(false, 0, 0, SurfaceType.Tarmac, false);
+    if (this.mode === 'online' && this.net.isHost()) {
+      this.net.updateRoomSettings({ inRace: false });
+    }
 
     // Rank all 4 cars (finished cars by finishTime, unfinished by totalProgress)
     const ranked = [...this.cars].sort((a, b) => {
@@ -614,8 +1034,8 @@ export class RallyGame {
       c.prevAngle = c.angle;
     }
 
-    if (this.phase === 'title') {
-      // Live AI attract-mode race behind the menu!
+    if (this.phase === 'title' || this.phase === 'online_lobby') {
+      // Live AI attract-mode race behind the menu / online lobby!
       const events = createEmptyEvents();
       const attractSpeed = this.cameraMode === 'chase3d' ? 1.16 : 1.12;
       const attractAccel = 0.96;
@@ -675,15 +1095,34 @@ export class RallyGame {
 
       const events = createEmptyEvents();
       const isTimeTrial = this.mode === 'timetrial';
+      const isOnline = this.mode === 'online';
+      const isOnlineHost = isOnline && this.net.isHost();
       const speedScale = this.cameraMode === 'chase3d' ? 1.18 : 1.14;
       const accelScale = 0.96;
+      const nowPerf = performance.now();
 
-      for (const car of this.cars) {
-        const ctrl =
-          car.isHuman && !car.finished
-            ? this.input.getPlayerInput(car.playerSlot as 0 | 1, isTimeTrial ? 1 : this.playerCount)
-            : computeAIInput(car, this.cars, this.track, this.wrenches, dt, events, speedScale, this.tornado);
-        stepCarPhysics(car, ctrl, this.track, this.particles, dt, this.raceTime, events, isTimeTrial, speedScale, accelScale, this.debris);
+      for (let i = 0; i < this.cars.length; i++) {
+        const car = this.cars[i];
+        if (isOnline) {
+          if (car.playerSlot === 0) {
+            const ctrl = !car.finished
+              ? this.input.getPlayerInput(0, 1)
+              : computeAIInput(car, this.cars, this.track, this.wrenches, dt, events, speedScale, this.tornado);
+            stepCarPhysics(car, ctrl, this.track, this.particles, dt, this.raceTime, events, false, speedScale, accelScale, this.debris);
+          } else if (!car.isHuman && isOnlineHost) {
+            const aiIn = computeAIInput(car, this.cars, this.track, this.wrenches, dt, events, speedScale, this.tornado);
+            stepCarPhysics(car, aiIn, this.track, this.particles, dt, this.raceTime, events, false, speedScale, accelScale, this.debris);
+          } else {
+            // Remote human friend (or AI car owned by Host): smoothly interpolate 20Hz WebRTC snapshots!
+            this.interpolator.applyToCar(car, i, nowPerf, dt, this.track, this.particles);
+          }
+        } else {
+          const ctrl =
+            car.isHuman && !car.finished
+              ? this.input.getPlayerInput(car.playerSlot as 0 | 1, isTimeTrial ? 1 : this.playerCount)
+              : computeAIInput(car, this.cars, this.track, this.wrenches, dt, events, speedScale, this.tornado);
+          stepCarPhysics(car, ctrl, this.track, this.particles, dt, this.raceTime, events, isTimeTrial, speedScale, accelScale, this.debris);
+        }
       }
 
       if (isTimeTrial && this.cars[0]) {
@@ -711,9 +1150,66 @@ export class RallyGame {
         this.shakeAmount = Math.max(this.shakeAmount, events.screenShake);
       }
 
-      // Trigger SFX from physics events
+      // Broadcast 20Hz binary telemetry over WebRTC for our local car (+ AI cars if Host!)
+      if (isOnline && nowPerf - this.lastNetSendMs >= 50) {
+        this.lastNetSendMs = nowPerf;
+        const simMs = this.raceTime * 1000;
+        const localCar = this.cars[this.onlineLocalSlot];
+        if (localCar) {
+          this.net.sendCarTelemetry(localCar, this.onlineLocalSlot, simMs);
+        }
+        if (isOnlineHost) {
+          for (let i = 0; i < this.cars.length; i++) {
+            if (!this.cars[i].isHuman) {
+              this.net.sendCarTelemetry(this.cars[i], i, simMs);
+            }
+          }
+        }
+      }
+
+      // Relay online car-to-car bump impulses to remote friends (160ms debounce per pair)
+      if (isOnline) {
+        for (const bump of events.carBump) {
+          if (bump.carA === undefined || bump.carB === undefined || bump.nx === undefined || bump.ny === undefined) {
+            continue;
+          }
+          const a = this.cars[bump.carA];
+          const b = this.cars[bump.carB];
+          if (!a || !b) continue;
+          const localHitRemote =
+            (a.playerSlot === 0 && b.isRemoteHuman) || (b.playerSlot === 0 && a.isRemoteHuman);
+          if (!localHitRemote) continue;
+
+          const fromSlot = a.playerSlot === 0 ? bump.carA : bump.carB;
+          const toSlot = a.playerSlot === 0 ? bump.carB : bump.carA;
+          const key = `${fromSlot}-${toSlot}`;
+          const lastMs = this.lastBumpSendMs.get(key) ?? 0;
+          if (nowPerf - lastMs < 160) continue;
+          this.lastBumpSendMs.set(key, nowPerf);
+
+          const dirSign = a.playerSlot === 0 ? 1 : -1;
+          const imp = bump.impulse ?? 52;
+          this.net.sendControl({
+            type: 'car_bump',
+            fromSlot,
+            toSlot,
+            dvx: bump.nx * imp * dirSign * 0.85,
+            dvy: bump.ny * imp * dirSign * 0.85,
+            spinKick: (a.playerSlot === 0 ? bump.torqueB : bump.torqueA) ?? 0,
+            impact: bump.impact,
+            takedown: Boolean(bump.takedown),
+          });
+        }
+      }
+
+      const isLocalCarId = (carId: number): boolean => {
+        if (!isOnline) return true;
+        return carId === this.onlineLocalSlot;
+      };
+
+      // Trigger SFX from physics events (only for local player(s) in Online mode!)
       for (const hit of events.wallHit) {
-        if (hit.isHuman) this.sound.playWallHit(hit.impact);
+        if (hit.isHuman && isLocalCarId(hit.carId)) this.sound.playWallHit(hit.impact);
       }
       for (const bump of events.carBump) {
         if (bump.involvesHuman) this.sound.playBump(bump.impact);
@@ -731,22 +1227,36 @@ export class RallyGame {
         if (pr.involvesHuman) this.sound.playPropHit(pr.kind);
       }
       for (const bf of events.backfire) {
-        if (bf.isHuman) this.sound.playBackfire();
+        if (bf.isHuman && isLocalCarId(bf.carId)) this.sound.playBackfire();
       }
       for (const cr of events.crash) {
-        if (cr.isHuman) this.sound.playCrash();
+        if (cr.isHuman && isLocalCarId(cr.carId)) this.sound.playCrash();
       }
       for (const wr of events.wrenchPicked) {
-        if (wr.isHuman) this.sound.playWrench();
+        if (wr.isHuman && isLocalCarId(wr.carId)) this.sound.playWrench();
       }
       for (const rp of events.rampLaunch) {
-        if (rp.isHuman) this.sound.playRamp();
+        if (rp.isHuman && isLocalCarId(rp.carId)) this.sound.playRamp();
       }
       for (const oil of events.oilSpin) {
-        if (oil.isHuman) this.sound.playOilSpin();
+        if (oil.isHuman && isLocalCarId(oil.carId)) this.sound.playOilSpin();
       }
       for (const lap of events.lapCompleted) {
-        if (lap.isHuman) {
+        const car = this.cars[lap.carId];
+        if (isOnline && car && (car.playerSlot === 0 || (!car.isHuman && isOnlineHost))) {
+          this.net.sendControl({
+            type: 'lap_finish',
+            raceId: this.onlineRaceId,
+            slot: lap.carId,
+            lap: lap.lap,
+            lapTime: lap.lapTime,
+            finished: lap.finished,
+            finishTime: car.finishTime || this.raceTime,
+            bestLapTime: car.bestLapTime,
+          });
+        }
+
+        if (lap.isHuman && isLocalCarId(lap.carId)) {
           const trackId = this.track.def.id;
           const prevBest = this.bestLaps[trackId] ?? null;
           if (isTimeTrial) {
@@ -780,7 +1290,7 @@ export class RallyGame {
         }
       }
 
-      // Continuous driving audio driven by P1 with live throttle, 2WD rear-wheel contact & turbo state!
+      // Continuous driving audio driven by local player car with live throttle, 2WD rear-wheel contact & turbo state!
       const p1 = this.cars.find((c) => c.playerSlot === 0);
       if (p1 && p1.crashTimer <= 0 && p1.respawnTimer <= 0) {
         const spd = Math.hypot(p1.vx, p1.vy);
@@ -798,11 +1308,15 @@ export class RallyGame {
         this.sound.updateDrivingAudio(false, 0, 0, SurfaceType.Tarmac, false, false, false, true);
       }
 
-      // End stage once all human players finish (never auto-ends in endless Time Trial!)
+      // End stage once all human players finish (or after 12s grace once local player finishes online)
       if (!isTimeTrial) {
         const humans = this.cars.filter((c) => c.isHuman);
-        const allHumansFinished = humans.every((c) => c.finished);
-        if (allHumansFinished) {
+        const allHumansFinished = humans.length > 0 && humans.every((c) => c.finished);
+        const localFinished = Boolean(p1?.finished);
+        if (isOnline && localFinished && !allHumansFinished) {
+          this.onlineFinishWait += dt;
+        }
+        if (allHumansFinished || (isOnline && this.onlineFinishWait >= 12.0)) {
           this.postFinishTimer += dt;
           if (this.postFinishTimer >= 1.35) {
             this.finishStage();
@@ -861,9 +1375,12 @@ export class RallyGame {
       lastLapDelta: this.lastLapDelta,
       lapToast: this.lapToast,
       interpAlpha: Math.max(0, Math.min(1, this.accumulator / FIXED_DT)),
+      focusCarIdx: this.mode === 'online' ? this.onlineLocalSlot : 0,
+      onlineRoomCode: this.mode === 'online' ? this.net.roomCode : null,
+      onlinePingMs: this.mode === 'online' ? this.net.getAveragePingMs() : null,
     };
 
-    if (this.phase === 'title') {
+    if (this.phase === 'title' || this.phase === 'online_lobby') {
       if (this.droneShowcase || this.cameraMode !== 'retro2d') {
         this.renderer3d.render(
           renderState,
@@ -881,6 +1398,7 @@ export class RallyGame {
       this.renderer.render(renderState);
       if (this.phase === 'racing') {
         this.raceHud.update(renderState, this.cameraMode, this.playerCount);
+        this.raceHud.updateNameplates([]);
       }
     } else {
       // Full-bleed edge-to-edge 3D viewport with crisp native-resolution HTML broadcast HUD!
@@ -888,6 +1406,7 @@ export class RallyGame {
       this.renderer.clearHUD();
       if (this.phase === 'racing') {
         this.raceHud.update(renderState, this.cameraMode, this.playerCount);
+        this.raceHud.updateNameplates(this.renderer3d.getProjectedNameplates());
       }
     }
 
@@ -926,8 +1445,25 @@ export class RallyGame {
             this.sound.toggleMute();
             this.raceHud.syncButtons(this.cameraMode, this.sound.muted);
           },
-          onRestart: () => this.startStage(this.currentStageIdx),
-          onMenu: () => this.enterTitle(),
+          onRestart: () => {
+            if (this.mode === 'online') {
+              if (this.net.isHost()) this.startOnlineRaceAsHost();
+            } else {
+              this.startStage(this.currentStageIdx);
+            }
+          },
+          onMenu: () => {
+            if (this.mode === 'online' && this.net.status === 'connected') {
+              this.net.setReady(false);
+              this.phase = 'online_lobby';
+              this.sound.updateDrivingAudio(false, 0, 0, SurfaceType.Tarmac, false);
+              this.sound.setMenuMusic(true);
+              this.setupStage(this.selectedStageIdx, true);
+              this.renderOverlay();
+            } else {
+              this.enterTitle();
+            }
+          },
         },
       );
       return;
@@ -1058,6 +1594,14 @@ export class RallyGame {
                 </span>
                 <span class="nav-cta-arrow">&#8594;</span>
               </button>
+
+              <button class="nav-cta online-cta" id="btn-online">
+                <span class="nav-cta-text">
+                  <span class="nav-cta-title"><span class="online-badge-dot"></span>Online Lobby</span>
+                  <span class="nav-cta-desc">P2P WebRTC &middot; Up to ${MAX_ONLINE_PLAYERS} friends &amp; room codes</span>
+                </span>
+                <span class="nav-cta-arrow">&#8594;</span>
+              </button>
             </div>
 
             <div class="settings-group">
@@ -1143,6 +1687,9 @@ export class RallyGame {
       el.querySelector('#btn-timetrial')?.addEventListener('click', () => {
         this.startNewGame('timetrial', this.selectedStageIdx);
       });
+      el.querySelector('#btn-online')?.addEventListener('click', () => {
+        this.openOnlineLobby();
+      });
       el.querySelector('#btn-drone-launch')?.addEventListener('click', (e) => {
         e.stopPropagation();
         this.setDroneShowcase(true);
@@ -1170,6 +1717,12 @@ export class RallyGame {
     }
 
     el.classList.remove('title-backdrop');
+
+    if (this.phase === 'online_lobby') {
+      this.renderOnlineLobbyOverlay(el);
+      return;
+    }
+
     if (this.phase === 'stage_results') {
       const ranked = [...this.cars].sort((a, b) => a.finishOrder - b.finishOrder);
       const rows = ranked
@@ -1180,7 +1733,7 @@ export class RallyGame {
           return `
             <tr class="${idx === 0 ? 'podium-1' : ''}">
               <td><span class="pos-badge ${pClass}">${c.finishOrder}</span></td>
-              <td><span class="driver-cell"><span class="swatch" style="background:${c.primaryColor}"></span>${c.name}</span></td>
+              <td><span class="driver-cell"><span class="swatch" style="background:${c.primaryColor}"></span>${escapeHtml(c.name)}</span></td>
               <td>${formatTime(c.bestLapTime)}</td>
               <td><span class="pts-delta">+${ptsGain}</span> <span style="color:var(--text-muted)">(${c.points})</span></td>
               <td><span class="wrench-delta">+${wrGain + c.stageWrenches} W</span></td>
@@ -1191,12 +1744,17 @@ export class RallyGame {
 
       const isFinalChampStage =
         this.mode === 'championship' && this.currentStageIdx >= TRACKS.length - 1;
+      const isOnlineHost = this.mode === 'online' && this.net.isHost();
 
       el.innerHTML = `
         <div class="glass-modal">
           <div class="modal-header">
             <div>
-              <div class="modal-eyebrow">Stage 0${this.currentStageIdx + 1} Finish &middot; ${TOTAL_LAPS} Laps</div>
+              <div class="modal-eyebrow">${
+                this.mode === 'online'
+                  ? `Online Room ${escapeHtml(this.net.roomCode)} &middot; ${TOTAL_LAPS} Laps`
+                  : `Stage 0${this.currentStageIdx + 1} Finish &middot; ${TOTAL_LAPS} Laps`
+              }</div>
               <div class="modal-title">${this.track.def.name}</div>
               <div class="modal-sub">${this.track.def.subtitle}</div>
             </div>
@@ -1216,12 +1774,15 @@ export class RallyGame {
           <div class="btn-row">
             <button class="btn-modern" id="btn-results-menu">Main Menu</button>
             ${
-              this.mode === 'championship'
-                ? isFinalChampStage
-                  ? `<button class="btn-modern primary" id="btn-final-podium">Final Standings &#8594;</button>`
-                  : `<button class="btn-modern primary" id="btn-service-park">Service Park Upgrades &#8594;</button>`
-                : `<button class="btn-modern secondary" id="btn-replay">Race Again</button>
-                   <button class="btn-modern primary" id="btn-next-single">Next Stage &#8594;</button>`
+              this.mode === 'online'
+                ? `<button class="btn-modern secondary" id="btn-online-back-lobby">Back to Lobby</button>
+                   ${isOnlineHost ? `<button class="btn-modern primary" id="btn-online-rematch">Race Again &#8594;</button>` : ''}`
+                : this.mode === 'championship'
+                  ? isFinalChampStage
+                    ? `<button class="btn-modern primary" id="btn-final-podium">Final Standings &#8594;</button>`
+                    : `<button class="btn-modern primary" id="btn-service-park">Service Park Upgrades &#8594;</button>`
+                  : `<button class="btn-modern secondary" id="btn-replay">Race Again</button>
+                     <button class="btn-modern primary" id="btn-next-single">Next Stage &#8594;</button>`
             }
           </div>
         </div>
@@ -1237,6 +1798,20 @@ export class RallyGame {
         const nextIdx = (this.currentStageIdx + 1) % TRACKS.length;
         this.selectedStageIdx = nextIdx;
         this.startStage(nextIdx);
+      });
+      el.querySelector('#btn-online-back-lobby')?.addEventListener('click', () => {
+        this.net.setReady(false);
+        if (this.net.isHost()) {
+          this.net.updateRoomSettings({ inRace: false });
+          this.net.sendControl({ type: 'return_lobby' });
+        }
+        this.phase = 'online_lobby';
+        this.sound.setMenuMusic(true);
+        this.setupStage(this.selectedStageIdx, true);
+        this.renderOverlay();
+      });
+      el.querySelector('#btn-online-rematch')?.addEventListener('click', () => {
+        this.startOnlineRaceAsHost();
       });
       el.querySelector('#btn-results-menu')?.addEventListener('click', () => this.enterTitle());
       return;
@@ -1364,7 +1939,341 @@ export class RallyGame {
     }
   }
 
+  private renderOpenRoomsHtml(): string {
+    const rooms = this.net.getPublicRooms();
+    if (rooms.length === 0) {
+      return `<div style="color:var(--text-muted); font-size:13px; padding:14px 4px; line-height:1.5;">
+        Listening on P2P relays for open rooms&hellip;<br/>
+        Create a room on the left and share the 4-letter code or invite link!
+      </div>`;
+    }
+    return rooms
+      .map((r) => {
+        const trackName = TRACKS[r.stageIdx % TRACKS.length]?.name ?? 'Alpine Hairpins';
+        const full = r.players >= r.maxPlayers || r.inRace;
+        return `
+          <div class="open-room-row">
+            <div>
+              <div style="font-weight:700; font-size:14px; color:#f8fafc;">
+                ${escapeHtml(r.hostName)}'s Room <span style="color:#7dd3fc; font-family:'Barlow Condensed',sans-serif; letter-spacing:0.1em; margin-left:6px;">${escapeHtml(r.code)}</span>
+              </div>
+              <div style="font-size:12px; color:var(--text-muted);">
+                ${escapeHtml(trackName)} &middot; ${r.players}/${r.maxPlayers} drivers ${r.inRace ? '&middot; Racing' : '&middot; Open'}
+              </div>
+            </div>
+            <button class="btn-modern ${full ? '' : 'secondary'}" style="padding:6px 12px; font-size:12px;" data-join-code="${escapeHtml(r.code)}" ${full ? 'disabled' : ''}>
+              ${r.inRace ? 'In Race' : r.players >= r.maxPlayers ? 'Full' : 'Join'}
+            </button>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
+  private bindOpenRoomButtons(root: Element): void {
+    root.querySelectorAll<HTMLButtonElement>('[data-join-code]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const code = btn.dataset.joinCode ?? '';
+        if (code) void this.joinOnlineRoom(code, false);
+      });
+    });
+  }
+
+  private renderOnlineLobbyOverlay(el: HTMLElement): void {
+    const inRoom = this.net.status === 'connected' || this.net.status === 'connecting';
+
+    if (!inRoom) {
+      el.innerHTML = `
+        <div class="glass-modal wide">
+          <div class="modal-header">
+            <div>
+              <div class="modal-eyebrow"><span class="online-badge-dot"></span>Zero-Server WebRTC Multiplayer</div>
+              <div class="modal-title">Online Rally Lobby</div>
+              <div class="modal-sub">Race up to ${MAX_ONLINE_PLAYERS} friends directly browser-to-browser &mdash; no account or server needed</div>
+            </div>
+          </div>
+
+          ${this.lobbyNotice ? `<div class="lobby-error-banner">${escapeHtml(this.lobbyNotice)}</div>` : ''}
+
+          <div class="lobby-grid">
+            <div class="lobby-panel">
+              <div class="lobby-panel-title">Your Driver Profile</div>
+              <input
+                class="lobby-input"
+                id="inp-driver-name"
+                type="text"
+                maxlength="14"
+                placeholder="Driver Name"
+                value="${escapeHtml(this.driverName)}"
+              />
+
+              <div class="lobby-panel-title" style="margin-top:4px;">Create a Room</div>
+              <div class="seg-control" role="group">
+                <button class="seg-btn ${this.lobbyIsPublic ? 'active' : ''}" id="btn-vis-public">Public Room</button>
+                <button class="seg-btn ${!this.lobbyIsPublic ? 'active' : ''}" id="btn-vis-private">Private Code</button>
+              </div>
+              <button class="btn-modern primary" id="btn-create-room" style="width:100%;">
+                Create Room &amp; Get Invite Link &#8594;
+              </button>
+
+              <div class="lobby-panel-title" style="margin-top:6px;">Join with Room Code</div>
+              <div class="lobby-input-row">
+                <input
+                  class="lobby-input code-input"
+                  id="inp-room-code"
+                  type="text"
+                  maxlength="6"
+                  placeholder="WRC7"
+                  value="${escapeHtml(this.lobbyJoinCode)}"
+                />
+                <button class="btn-modern secondary" id="btn-join-code" style="flex:1;">Join Room</button>
+              </div>
+            </div>
+
+            <div class="lobby-panel">
+              <div class="lobby-panel-title">
+                <span>Open Public Rooms</span>
+                <span class="lobby-tag ping">Live P2P</span>
+              </div>
+              <div class="open-rooms-list" id="lobby-open-rooms">
+                ${this.renderOpenRoomsHtml()}
+              </div>
+            </div>
+          </div>
+
+          <div class="btn-row">
+            <button class="btn-modern" id="btn-lobby-back">Back to Main Menu</button>
+          </div>
+        </div>
+      `;
+
+      const nameInp = el.querySelector<HTMLInputElement>('#inp-driver-name');
+      nameInp?.addEventListener('input', () => {
+        this.saveDriverName(nameInp.value);
+      });
+
+      const codeInp = el.querySelector<HTMLInputElement>('#inp-room-code');
+      codeInp?.addEventListener('input', () => {
+        this.lobbyJoinCode = sanitizeRoomCode(codeInp.value);
+        codeInp.value = this.lobbyJoinCode;
+      });
+      codeInp?.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && this.lobbyJoinCode.length >= 3) {
+          void this.joinOnlineRoom(this.lobbyJoinCode, false);
+        }
+      });
+
+      el.querySelector('#btn-vis-public')?.addEventListener('click', () => {
+        this.lobbyIsPublic = true;
+        this.renderOverlay();
+      });
+      el.querySelector('#btn-vis-private')?.addEventListener('click', () => {
+        this.lobbyIsPublic = false;
+        this.renderOverlay();
+      });
+      el.querySelector('#btn-create-room')?.addEventListener('click', () => {
+        if (nameInp) this.saveDriverName(nameInp.value);
+        void this.joinOnlineRoom(generateRoomCode(), true);
+      });
+      el.querySelector('#btn-join-code')?.addEventListener('click', () => {
+        if (nameInp) this.saveDriverName(nameInp.value);
+        const code = sanitizeRoomCode(codeInp?.value ?? this.lobbyJoinCode);
+        if (code.length < 3) {
+          this.lobbyNotice = 'Enter a 4-letter room code to join.';
+          this.renderOverlay();
+          return;
+        }
+        void this.joinOnlineRoom(code, false);
+      });
+      el.querySelector('#btn-lobby-back')?.addEventListener('click', () => this.enterTitle());
+      this.bindOpenRoomButtons(el);
+      return;
+    }
+
+    // --- CONNECTED / CONNECTING ROOM LOBBY ---
+    const players = this.net.getPlayers();
+    const settings = this.net.getSettings();
+    const isHost = this.net.isHost();
+    const selfPlayer = players.find((p) => p.isSelf);
+    const allGuestsReady = players.every((p) => p.isHost || p.ready);
+    const connecting = this.net.status === 'connecting';
+
+    const seatCards: string[] = [];
+    for (let s = 0; s < MAX_ONLINE_PLAYERS; s++) {
+      const p = players[s];
+      if (p) {
+        const liv = LIVERIES[p.livery % LIVERIES.length];
+        const liveryPicker = p.isSelf
+          ? `<div class="livery-picker">
+              ${LIVERIES.map(
+                (l, idx) =>
+                  `<button class="livery-dot-btn ${p.livery === idx ? 'active' : ''}" data-livery="${idx}" style="background:${l.hex};" title="${l.name}"></button>`,
+              ).join('')}
+            </div>`
+          : '';
+        seatCards.push(`
+          <div class="lobby-seat-card ${p.isSelf ? 'self' : ''}">
+            <div class="lobby-seat-left">
+              <span class="swatch" style="background:${liv.hex}; width:14px; height:14px;"></span>
+              <div>
+                <div class="lobby-seat-name">
+                  ${escapeHtml(p.name)}${p.isSelf ? ' <span style="color:#7dd3fc; font-weight:500;">(You)</span>' : ''}
+                </div>
+                <div style="display:flex; gap:5px; margin-top:3px;">
+                  ${p.isHost ? `<span class="lobby-tag host">Host</span>` : ''}
+                  ${
+                    p.isHost
+                      ? ''
+                      : p.ready
+                        ? `<span class="lobby-tag ready">Ready</span>`
+                        : `<span class="lobby-tag wait">Not Ready</span>`
+                  }
+                  ${
+                    !p.isSelf && p.pingMs !== null
+                      ? `<span class="lobby-tag ping">${p.pingMs} ms</span>`
+                      : ''
+                  }
+                </div>
+              </div>
+            </div>
+            ${liveryPicker}
+          </div>
+        `);
+      } else {
+        seatCards.push(`
+          <div class="lobby-seat-card empty">
+            <div class="lobby-seat-left">
+              <span class="swatch" style="background:rgba(148,163,184,0.35); width:14px; height:14px;"></span>
+              <div style="font-size:13px; color:var(--text-muted);">
+                ${settings.aiFill ? `Open Seat (AI Fill if empty)` : `Open Seat &mdash; Share code ${escapeHtml(this.net.roomCode)}`}
+              </div>
+            </div>
+          </div>
+        `);
+      }
+    }
+
+    const stageBtns = TRACKS.map(
+      (t, idx) => `
+        <button class="lobby-stage-btn ${settings.stageIdx === idx ? 'selected' : ''}" data-lobby-stage="${idx}" ${isHost ? '' : 'disabled'}>
+          0${idx + 1} ${escapeHtml(t.name)}
+        </button>
+      `,
+    ).join('');
+
+    const curStage = TRACKS[settings.stageIdx % TRACKS.length] ?? TRACKS[0];
+
+    el.innerHTML = `
+      <div class="glass-modal wide">
+        <div class="room-code-banner">
+          <div>
+            <div class="modal-eyebrow" style="margin-bottom:2px;">
+              <span class="online-badge-dot"></span>${connecting ? 'Connecting to P2P Relays…' : settings.isPublic ? 'Public Room' : 'Private Room'} &middot; ${players.length}/${MAX_ONLINE_PLAYERS} Drivers
+            </div>
+            <div class="room-code-big">${escapeHtml(this.net.roomCode)}</div>
+          </div>
+          <div style="display:flex; gap:8px; align-items:center;">
+            <button class="btn-modern secondary" id="btn-copy-invite" style="padding:8px 14px; font-size:13px;">
+              ${escapeHtml(this.copyLinkLabel)}
+            </button>
+          </div>
+        </div>
+
+        ${this.lobbyNotice ? `<div class="lobby-error-banner" style="margin-top:10px;">${escapeHtml(this.lobbyNotice)}</div>` : ''}
+
+        <div class="lobby-grid">
+          <div class="lobby-panel">
+            <div class="lobby-panel-title">
+              <span>Starting Grid (${players.length}/${MAX_ONLINE_PLAYERS} Human)</span>
+              <span>${settings.aiFill ? '4 Cars w/ AI' : 'Humans Only'}</span>
+            </div>
+            <div class="lobby-seat-list">${seatCards.join('')}</div>
+          </div>
+
+          <div class="lobby-panel">
+            <div class="lobby-panel-title">
+              <span>Stage Selection</span>
+              <span>${isHost ? 'Host Controls' : 'Host Picks'}</span>
+            </div>
+            <div class="lobby-stage-grid">${stageBtns}</div>
+            <div style="font-size:12px; color:var(--text-muted); margin-top:2px;">
+              ${escapeHtml(curStage.subtitle)}
+            </div>
+            <div style="display:flex; align-items:center; justify-content:space-between; margin-top:auto; padding-top:6px; border-top:1px solid rgba(255,255,255,0.08);">
+              <span style="font-size:13px; color:#e2e8f0; font-weight:600;">Fill Empty Slots with AI</span>
+              <button class="mini-btn" id="btn-toggle-aifill" ${isHost ? '' : 'disabled'}>
+                ${settings.aiFill ? 'AI Fill: ON' : 'AI Fill: OFF'}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="btn-row">
+          <button class="btn-modern" id="btn-leave-room">Leave Room</button>
+          ${
+            isHost
+              ? `<button class="btn-modern primary" id="btn-start-online" ${connecting ? 'disabled' : ''}>
+                  ${allGuestsReady ? 'Start Race &#8594;' : 'Start Race Anyway &#8594;'}
+                </button>`
+              : `<button class="btn-modern ${selfPlayer?.ready ? 'secondary' : 'primary'}" id="btn-toggle-ready" ${connecting ? 'disabled' : ''}>
+                  ${selfPlayer?.ready ? 'Ready ✓ (Click to Cancel)' : 'Ready Up ✓'}
+                </button>`
+          }
+        </div>
+      </div>
+    `;
+
+    el.querySelector('#btn-copy-invite')?.addEventListener('click', () => {
+      const shareUrl = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(this.net.roomCode)}`;
+      if (navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(shareUrl).then(() => {
+          this.copyLinkLabel = 'Link Copied ✓';
+          if (this.phase === 'online_lobby') this.renderOverlay();
+          window.setTimeout(() => {
+            this.copyLinkLabel = 'Copy Invite Link';
+            if (this.phase === 'online_lobby') this.renderOverlay();
+          }, 2200);
+        });
+      }
+    });
+
+    el.querySelectorAll<HTMLButtonElement>('[data-livery]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const liv = Number(btn.dataset.livery ?? 0);
+        this.net.setLivery(liv);
+      });
+    });
+
+    el.querySelectorAll<HTMLButtonElement>('[data-lobby-stage]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (!this.net.isHost()) return;
+        const idx = Number(btn.dataset.lobbyStage ?? 0);
+        this.selectedStageIdx = idx;
+        this.setupStage(idx, true);
+        this.net.updateRoomSettings({ stageIdx: idx });
+      });
+    });
+
+    el.querySelector('#btn-toggle-aifill')?.addEventListener('click', () => {
+      if (!this.net.isHost()) return;
+      this.net.updateRoomSettings({ aiFill: !this.net.getSettings().aiFill });
+    });
+
+    el.querySelector('#btn-toggle-ready')?.addEventListener('click', () => {
+      this.net.setReady(!selfPlayer?.ready);
+    });
+
+    el.querySelector('#btn-start-online')?.addEventListener('click', () => {
+      this.startOnlineRaceAsHost();
+    });
+
+    el.querySelector('#btn-leave-room')?.addEventListener('click', () => {
+      void this.leaveOnlineRoom(false);
+    });
+  }
+
   destroy(): void {
     cancelAnimationFrame(this.rafId);
+    this.net.destroy();
   }
 }

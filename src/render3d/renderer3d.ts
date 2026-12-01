@@ -55,6 +55,15 @@ export interface ProjectedHonk {
   text: string;
 }
 
+export interface ProjectedNameplate {
+  carId: number;
+  name: string;
+  color: string;
+  isRemote: boolean;
+  screenX: number; // CSS viewport px
+  screenY: number; // CSS viewport px
+}
+
 const MAX_3D_PARTICLES = 420;
 const WEATHER_COUNT = 160;
 
@@ -88,6 +97,8 @@ export class Renderer3D {
   private readonly smokeInst: THREE.InstancedMesh;
   private readonly dummy = new THREE.Object3D();
   private readonly tempCol = new THREE.Color();
+  private readonly projVec = new THREE.Vector3();
+  private projectedNameplates: ProjectedNameplate[] = [];
 
   private readonly weatherInst: THREE.InstancedMesh;
   private readonly weatherSeeds: Array<{ ox: number; oy: number; oz: number; spd: number }> = [];
@@ -340,6 +351,10 @@ export class Renderer3D {
     return this.zoomTarget;
   }
 
+  getProjectedNameplates(): ProjectedNameplate[] {
+    return this.projectedNameplates;
+  }
+
   private ensureSize(): { width: number; height: number } {
     const canvas = this.renderer.domElement;
     const rect = canvas.getBoundingClientRect();
@@ -559,16 +574,28 @@ export class Renderer3D {
     const biome = state.track.def.biome;
     const atmo = getBiomeAtmosphere(biome);
 
-    // Update 3D Rally Cars + Headlight PointLights + Rescue Helicopters
+    const focusIdx = Math.max(0, Math.min(Math.max(0, state.cars.length - 1), state.focusCarIdx ?? 0));
+    const focusCar = state.cars[focusIdx] ?? state.cars[0];
+
+    // Hide all car rigs first, then bind each car to its chosen livery rig (with collision fallback)
     for (let i = 0; i < this.carRigs.length; i++) {
-      const rig = this.carRigs[i];
-      const heli = this.heliMeshes[i];
+      this.carRigs[i].root.visible = false;
+      this.heliMeshes[i].root.visible = false;
+    }
+    const usedRig = [false, false, false, false];
+    const carRigPositions: Array<{ x: number; y: number; z: number } | null> = [];
+
+    // Update 3D Rally Cars + Headlight PointLights + Rescue Helicopters
+    for (let i = 0; i < state.cars.length && i < this.carRigs.length; i++) {
       const car = state.cars[i];
-      if (!car) {
-        rig.root.visible = false;
-        heli.root.visible = false;
-        continue;
+      let rigIdx = ((car.liveryIndex % 4) + 4) % 4;
+      if (usedRig[rigIdx]) {
+        const free = usedRig.findIndex((u) => !u);
+        if (free >= 0) rigIdx = free;
       }
+      usedRig[rigIdx] = true;
+      const rig = this.carRigs[rigIdx];
+      const heli = this.heliMeshes[i];
 
       const blinkHide = car.invulnTimer > 0 && Math.floor(state.time * 16) % 2 === 0;
       rig.root.visible = car.crashTimer <= 0 && !blinkHide;
@@ -581,6 +608,7 @@ export class Renderer3D {
       const terrain = sampleTerrainSlope(biome, pose.x, pose.y, pose.angle);
       const groundH = bridge.onBridge ? bridge.height : terrain.height;
       const yPos = groundH + pose.z * 0.9;
+      carRigPositions[i] = { x: pose.x, y: yPos, z: pose.y };
 
       rig.root.position.set(pose.x, yPos, pose.y);
       rig.root.rotation.y = -pose.angle;
@@ -754,8 +782,8 @@ export class Renderer3D {
       // Dynamic 3D headlight illumination pool on the road ahead of P1 & P2 (dims if headlights shattered!)
       const intactLights = (dmg.leftHeadlightBroken ? 0 : 1) + (dmg.rightHeadlightBroken ? 0 : 1);
       rig.headlightBeam.visible = atmo.headlights && intactLights > 0;
-      if (i === 0 || (i === 1 && playerCount === 2)) {
-        const hl = i === 0 ? this.headlight1 : this.headlight2;
+      if (i === focusIdx || (i === 1 && playerCount === 2 && focusIdx === 0)) {
+        const hl = i === focusIdx ? this.headlight1 : this.headlight2;
         if (car.crashTimer <= 0 && intactLights > 0) {
           hl.position.set(pose.x + Math.cos(pose.angle) * 16, yPos + 5.5, pose.y + Math.sin(pose.angle) * 16);
           hl.intensity = (atmo.headlights ? 160 : 52) * (intactLights * 0.5);
@@ -773,13 +801,13 @@ export class Renderer3D {
         heli.root.visible = false;
       }
     }
-    if (playerCount < 2 || state.cars.length < 2) {
+    if (playerCount < 2 || state.cars.length < 2 || focusIdx !== 0) {
       this.headlight2.intensity = 0;
     }
 
-    // Dynamic impact/spark flash light OR turbo exhaust flame glow near P1!
-    if (state.shakeAmount > 0.8 && state.cars[0]) {
-      const p1 = state.cars[0];
+    // Dynamic impact/spark flash light OR turbo exhaust flame glow near focused player car!
+    if (state.shakeAmount > 0.8 && focusCar) {
+      const p1 = focusCar;
       const bridge =
         p1.layer === 1
           ? getBridgeElevation(state.track, p1.lastNodeIdx)
@@ -788,8 +816,8 @@ export class Renderer3D {
       this.sparkLight.color.setHex(0xff9d3b);
       this.sparkLight.position.set(p1.x, baseH + p1.z + 5, p1.y);
       this.sparkLight.intensity = Math.min(260, state.shakeAmount * 55);
-    } else if (state.cars[0]?.boosting) {
-      const p1 = state.cars[0];
+    } else if (focusCar?.boosting) {
+      const p1 = focusCar;
       const p1Pose = interpCarPose(p1, state.interpAlpha);
       const bridge =
         p1.layer === 1
@@ -1141,10 +1169,10 @@ export class Renderer3D {
 
     // Update 3D Weather
     const weather = state.track.def.weather;
-    if (weather !== 'clear' && state.cars[0]) {
+    if (weather !== 'clear' && focusCar) {
       this.weatherInst.visible = true;
-      const anchorX = state.cars[0].x + (WORLD_WIDTH * 0.5 - state.cars[0].x) * zEase;
-      const anchorZ = state.cars[0].y + (WORLD_HEIGHT * 0.5 - state.cars[0].y) * zEase;
+      const anchorX = focusCar.x + (WORLD_WIDTH * 0.5 - focusCar.x) * zEase;
+      const anchorZ = focusCar.y + (WORLD_HEIGHT * 0.5 - focusCar.y) * zEase;
       const anchorY = sampleTerrainHeight(biome, anchorX, anchorZ);
       const wMat = this.weatherInst.material as THREE.MeshBasicMaterial;
       wMat.color.setHex(weather === 'rain' ? 0xb8e0ff : weather === 'snow' ? 0xffffff : 0xe3b886);
@@ -1168,7 +1196,7 @@ export class Renderer3D {
     }
 
     // Smoothly widen 2048x2048 directional shadow frustum from car-following to full-stage as camera zooms out!
-    const anchor = state.cars[0];
+    const anchor = focusCar;
     const carSx = anchor ? Math.round(anchor.x / 2) * 2 : WORLD_WIDTH * 0.5;
     const carSz = anchor ? Math.round(anchor.y / 2) * 2 : WORLD_HEIGHT * 0.5;
     const carSy = Math.round(sampleTerrainHeight(biome, carSx, carSz) / 2) * 2;
@@ -1201,6 +1229,7 @@ export class Renderer3D {
 
     this.renderer.setScissorTest(true);
     const projectedHonks: ProjectedHonk[] = [];
+    this.projectedNameplates = [];
 
     if (split2P) {
       const halfW = Math.floor(width * 0.5);
@@ -1220,7 +1249,7 @@ export class Renderer3D {
       this.renderer.render(this.scene, this.cam2);
     } else {
       this.cam1.aspect = width / playPxH;
-      const ch = this.computeChasePose(this.chaseState[0], 0, state, dt);
+      const ch = this.computeChasePose(this.chaseState[0], focusIdx, state, dt);
       const overX = WORLD_WIDTH * 0.5;
       const overY = 760;
       const overZ = WORLD_HEIGHT + 245;
@@ -1254,6 +1283,30 @@ export class Renderer3D {
       this.renderer.setViewport(0, 0, width, playPxH);
       this.renderer.setScissor(0, 0, width, playPxH);
       this.renderer.render(this.scene, this.cam1);
+
+      // Project crisp floating 3D driver nameplates above friends & rivals in Online mode!
+      if (state.mode === 'online') {
+        this.cam1.updateMatrixWorld();
+        for (let i = 0; i < state.cars.length; i++) {
+          if (i === focusIdx) continue;
+          const car = state.cars[i];
+          const pos = carRigPositions[i];
+          if (!car || !pos || car.crashTimer > 0) continue;
+          this.projVec.set(pos.x, pos.y + 8.5, pos.z).project(this.cam1);
+          if (this.projVec.z > 1 || this.projVec.z < -1) continue;
+          const sx = (this.projVec.x * 0.5 + 0.5) * width;
+          const sy = (-this.projVec.y * 0.5 + 0.5) * playPxH + hudPx;
+          if (sx < -60 || sx > width + 60 || sy < 24 || sy > height - 24) continue;
+          this.projectedNameplates.push({
+            carId: car.id,
+            name: car.name,
+            color: car.primaryColor,
+            isRemote: Boolean(car.isRemoteHuman),
+            screenX: sx,
+            screenY: sy,
+          });
+        }
+      }
     }
 
     this.renderer.setScissorTest(false);

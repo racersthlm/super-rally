@@ -21,7 +21,18 @@ import { ParticleSystem } from './particles';
 
 export interface PhysicsEvents {
   wallHit: Array<{ carId: number; impact: number; isHuman: boolean }>;
-  carBump: Array<{ impact: number; involvesHuman: boolean }>;
+  carBump: Array<{
+    impact: number;
+    involvesHuman: boolean;
+    carA?: number;
+    carB?: number;
+    nx?: number;
+    ny?: number;
+    impulse?: number;
+    torqueA?: number;
+    torqueB?: number;
+    takedown?: boolean;
+  }>;
   partDetached: Array<{ kind: CarDebrisKind; involvesHuman: boolean }>;
   bumpThump: Array<{ kind: RoadBumpKind; intensity: number; isHuman: boolean }>;
   honks: Array<{ carId: number; doubleHonk: boolean }>;
@@ -1750,10 +1761,19 @@ export function resolveCarCollisions(
         a.smokeTimer = Math.max(a.smokeTimer, smokeDur);
         b.smokeTimer = Math.max(b.smokeTimer, smokeDur);
 
-        const involvesHuman = a.isHuman || b.isHuman;
+        const involvesHuman =
+          (a.isHuman && !a.isRemoteHuman) || (b.isHuman && !b.isRemoteHuman);
         events.carBump.push({
           impact: Math.max(32, closing),
           involvesHuman,
+          carA: a.id,
+          carB: b.id,
+          nx,
+          ny,
+          impulse: bounceImpulse,
+          torqueA: Math.max(-5.5, Math.min(5.5, torqueA)),
+          torqueB: Math.max(-5.5, Math.min(5.5, torqueB)),
+          takedown: (a.boosting || b.boosting) && closing > 46,
         });
 
         if (involvesHuman) {

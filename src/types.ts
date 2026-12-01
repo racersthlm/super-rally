@@ -351,6 +351,8 @@ export interface CarState {
   id: number;
   name: string;
   isHuman: boolean;
+  isRemoteHuman?: boolean;
+  netPeerId?: string | null;
   playerSlot: 0 | 1 | null;
   liveryIndex: number;
   primaryColor: string;
@@ -471,11 +473,12 @@ export interface GhostSample {
   z: number;
 }
 
-export type GameMode = 'championship' | 'single' | 'timetrial';
+export type GameMode = 'championship' | 'single' | 'timetrial' | 'online';
 export type CameraMode = 'chase3d' | 'overhead3d' | 'retro2d';
 export type PlayerCount = 1 | 2;
 export type GamePhase =
   | 'title'
+  | 'online_lobby'
   | 'stage_intro'
   | 'countdown'
   | 'racing'

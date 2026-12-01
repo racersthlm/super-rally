@@ -7,6 +7,7 @@ import {
   WORLD_HEIGHT,
   WORLD_WIDTH,
 } from '../types';
+import { ProjectedNameplate } from '../render3d/renderer3d';
 import { RenderContextState } from './renderer';
 
 function formatClock(sec: number): string {
@@ -93,6 +94,9 @@ export class RaceHUD {
 
   private camBtn: HTMLElement | null = null;
   private muteBtn: HTMLElement | null = null;
+  private onlineBadgeEl: HTMLElement | null = null;
+  private nameplateLayer: HTMLElement | null = null;
+  private nameplateEls: HTMLElement[] = [];
 
   private telemetry: TelemetryRefs[] = [];
   private cachedTrackId = '';
@@ -155,6 +159,12 @@ export class RaceHUD {
 
     container.innerHTML = `
       <div class="race-hud" id="race-hud-root">
+        <div class="hud-nameplates" id="hud-nameplates">
+          <div class="car-nameplate" id="hud-np-0" style="display:none;"></div>
+          <div class="car-nameplate" id="hud-np-1" style="display:none;"></div>
+          <div class="car-nameplate" id="hud-np-2" style="display:none;"></div>
+          <div class="car-nameplate" id="hud-np-3" style="display:none;"></div>
+        </div>
         <div class="hud-split-divider" id="hud-split-div" style="display:none;"></div>
 
         <div class="hud-top-row">
@@ -176,6 +186,7 @@ export class RaceHUD {
           </div>
 
           <div class="hud-actions">
+            <span class="online-hud-pill" id="hud-online-pill" style="display:none;"></span>
             <button class="mini-btn" id="hud-cam" title="Switch Camera (V) or Zoom (Z / Scroll)">${camShort}</button>
             ${nextBtn}
             <button class="mini-btn" id="hud-mute">${muted ? 'Muted' : 'Audio'}</button>
@@ -222,6 +233,11 @@ export class RaceHUD {
 
     this.camBtn = container.querySelector('#hud-cam');
     this.muteBtn = container.querySelector('#hud-mute');
+    this.onlineBadgeEl = container.querySelector('#hud-online-pill');
+    this.nameplateLayer = container.querySelector('#hud-nameplates');
+    this.nameplateEls = [0, 1, 2, 3]
+      .map((i) => container.querySelector(`#hud-np-${i}`) as HTMLElement | null)
+      .filter((el): el is HTMLElement => el !== null);
 
     this.telemetry = [];
     for (let i = 0; i < count; i++) {
@@ -280,6 +296,32 @@ export class RaceHUD {
     this.telemetry = [];
     this.minimapCanvas = null;
     this.minimapCtx = null;
+    this.onlineBadgeEl = null;
+    this.nameplateLayer = null;
+    this.nameplateEls = [];
+  }
+
+  updateNameplates(plates: ProjectedNameplate[]): void {
+    if (!this.nameplateLayer || this.nameplateEls.length === 0) return;
+    for (let i = 0; i < this.nameplateEls.length; i++) {
+      const el = this.nameplateEls[i];
+      const p = plates[i];
+      if (!p) {
+        el.style.display = 'none';
+        continue;
+      }
+      el.style.display = 'inline-flex';
+      el.style.transform = `translate3d(${p.screenX.toFixed(1)}px, ${p.screenY.toFixed(1)}px, 0) translate(-50%, -100%)`;
+      el.className = `car-nameplate ${p.isRemote ? 'remote' : 'ai'}`;
+      const labelText = p.name;
+      if (el.dataset.label !== labelText || el.dataset.color !== p.color) {
+        el.dataset.label = labelText;
+        el.dataset.color = p.color;
+        el.innerHTML = `<span class="np-dot" style="background:${p.color}"></span><span class="np-txt"></span>`;
+        const txt = el.querySelector('.np-txt');
+        if (txt) txt.textContent = labelText;
+      }
+    }
   }
 
   syncButtons(cameraMode: CameraMode, muted: boolean): void {
@@ -395,7 +437,8 @@ export class RaceHUD {
 
   private updatePaceNote(state: RenderContextState, showPace: boolean): void {
     if (!this.pacePill || !this.paceIcon || !this.paceText) return;
-    const p1 = state.cars[0];
+    const focusIdx = state.focusCarIdx ?? 0;
+    const p1 = state.cars[focusIdx] ?? state.cars[0];
     if (!showPace || !p1) {
       this.pacePill.classList.add('hidden');
       return;
@@ -448,8 +491,19 @@ export class RaceHUD {
 
   update(state: RenderContextState, cameraMode: CameraMode, playerCount: PlayerCount): void {
     if (!this.root) return;
-    const p1 = state.cars[0];
+    const focusIdx = state.focusCarIdx ?? 0;
+    const p1 = state.cars[focusIdx] ?? state.cars[0];
     if (!p1) return;
+
+    if (this.onlineBadgeEl) {
+      if (state.mode === 'online' && state.onlineRoomCode) {
+        const pingTxt = state.onlinePingMs !== null && state.onlinePingMs !== undefined ? ` · ${state.onlinePingMs}ms` : '';
+        this.onlineBadgeEl.textContent = `ONLINE · ${state.onlineRoomCode}${pingTxt}`;
+        this.onlineBadgeEl.style.display = 'inline-flex';
+      } else {
+        this.onlineBadgeEl.style.display = 'none';
+      }
+    }
 
     const isTimeTrial = state.mode === 'timetrial';
     const split2P =
@@ -522,7 +576,7 @@ export class RaceHUD {
 
     // 4. Speedometer + Surface Pill + Drift Indicator + Turbo Boost Gauge(s)
     for (let i = 0; i < this.telemetry.length; i++) {
-      const car = state.cars[i];
+      const car = this.telemetry.length === 1 ? p1 : state.cars[i];
       const t = this.telemetry[i];
       if (!car) continue;
 

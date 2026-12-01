@@ -42,6 +42,11 @@ export interface RenderContextState {
   lapToast: { text: string; good: boolean; timer: number } | null;
   /** Sub-frame interpolation alpha in [0, 1] between previous and current fixed physics tick */
   interpAlpha: number;
+  /** Index into cars[] for camera/HUD focus (0 in offline, local seat index in online multiplayer) */
+  focusCarIdx?: number;
+  /** Active online room code & RTT ping (shown in HUD badge when racing online) */
+  onlineRoomCode?: string | null;
+  onlinePingMs?: number | null;
 }
 
 export class GameRenderer {
