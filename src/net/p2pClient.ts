@@ -1,4 +1,4 @@
-import { joinRoom, MessageAction, Room, SharedState, UserState } from 'trystero';
+import { getRelaySockets, joinRoom, MessageAction, Room, SharedState, UserState } from 'trystero';
 import {
   CarTelemetryPacket,
   decodeCarTelemetry,
@@ -14,6 +14,16 @@ import { CarState } from '../types';
 const APP_ID = 'super-rally-sprint-racersthlm-v1';
 const DIRECTORY_ROOM_ID = '__super_rally_open_rooms_v1__';
 const ROOM_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+// Live-verified fast public Nostr WSS relays that accept & forward ephemeral Trystero WebRTC signaling
+const FAST_NOSTR_RELAYS = [
+  'wss://nostr.azzamo.net',
+  'wss://nostr.sathoarder.com',
+  'wss://nostrelay.circum.space',
+  'wss://relay.snort.social',
+  'wss://relay.nostr.com',
+  'wss://fanfares.nostr1.com',
+];
 
 export const MAX_ONLINE_PLAYERS = 3;
 
@@ -55,8 +65,9 @@ export function sanitizeRoomCode(raw: string): string {
 }
 
 /**
- * Zero-server WebRTC P2P multiplayer client built on Trystero (Nostr relays + encrypted DataChannels).
- * Works 100% natively on GitHub Pages with no backend servers, accounts, or cold starts!
+ * Zero-server WebRTC P2P multiplayer client built on Trystero (fast Nostr WSS relays + WebRTC DataChannels).
+ * Uses BOTH Trystero synced state AND explicit direct 'hello' handshakes on peer join so
+ * Host & Guests discover each other immediately with deterministic host assignment.
  */
 export class P2PMultiplayerClient {
   private readonly callbacks: OnlineClientCallbacks;
@@ -74,19 +85,27 @@ export class P2PMultiplayerClient {
   private ctrlAction: MessageAction<NetControlMessage> | null = null;
 
   private pingTimer: number | null = null;
+  private relayPollTimer: number | null = null;
+  private hostWaitTimer: number | null = null;
   private readonly peerPings = new Map<string, number>();
   private readonly activePeerIds = new Set<string>();
+  private readonly remoteProfiles = new Map<string, LobbyPlayerProfile>();
 
   selfPeerId = '';
   roomCode = '';
   status: 'idle' | 'connecting' | 'connected' | 'error' = 'idle';
   lastError = '';
+  hostWaitTimedOut = false;
+
+  private createdRoom = false;
+  private hasSeenRemotePeer = false;
 
   private localProfile: LobbyPlayerProfile = {
     name: 'Driver',
     livery: 0,
     ready: false,
     joinedAt: Date.now(),
+    isCreator: false,
   };
 
   private localSettings: LobbyRoomSettings = {
@@ -103,11 +122,30 @@ export class P2PMultiplayerClient {
     this.callbacks = callbacks;
   }
 
+  /** Report how many signaling relays currently have open WebSockets */
+  getRelayStats(): { open: number; total: number } {
+    try {
+      const socks = getRelaySockets();
+      const vals = Object.values(socks);
+      const open = vals.filter((ws) => ws && ws.readyState === WebSocket.OPEN).length;
+      return { open, total: Math.max(vals.length, FAST_NOSTR_RELAYS.length) };
+    } catch {
+      return { open: 0, total: FAST_NOSTR_RELAYS.length };
+    }
+  }
+
   /** Start listening for public open rooms (lightweight background discovery) */
   startDirectory(): void {
     if (this.dirRoom) return;
     try {
-      const dir = joinRoom({ appId: APP_ID, identity: 'none' }, DIRECTORY_ROOM_ID);
+      const dir = joinRoom(
+        {
+          appId: APP_ID,
+          identity: 'none',
+          relayConfig: { urls: FAST_NOSTR_RELAYS, warnOnRelayFailure: false },
+        },
+        DIRECTORY_ROOM_ID,
+      );
       this.dirRoom = dir;
       this.dirAds = dir.makeUserState<PublicRoomAd | null>('ad', null);
       this.dirAds.onChange(
@@ -147,7 +185,6 @@ export class P2PMultiplayerClient {
     const byCode = new Map<string, PublicRoomAd>();
     for (const ad of Object.values(all)) {
       if (!ad || !ad.code) continue;
-      // Ignore stale advertisements older than 45s
       if (now - ad.updatedAt > 45000) continue;
       if (ad.code === this.roomCode) continue;
       const prev = byCode.get(ad.code);
@@ -184,6 +221,54 @@ export class P2PMultiplayerClient {
     void this.dirAds.set(ad).catch(() => undefined);
   }
 
+  private sendHello(targetPeerId?: string): void {
+    if (!this.ctrlAction) return;
+    const msg: NetControlMessage = {
+      type: 'hello',
+      profile: this.localProfile,
+      settings: this.isHost() ? this.localSettings : null,
+    };
+    const opts = targetPeerId ? { target: targetPeerId } : undefined;
+    void this.ctrlAction.send(msg, opts).catch(() => undefined);
+  }
+
+  /** True when a Guest opened an invite/code and is still waiting to link up with the Host */
+  isWaitingForHost(): boolean {
+    return (
+      this.status === 'connected' &&
+      !this.createdRoom &&
+      !this.hasSeenRemotePeer &&
+      this.getRemotePeerCount() === 0
+    );
+  }
+
+  getRemotePeerCount(): number {
+    let count = 0;
+    for (const id of this.activePeerIds) {
+      if (id !== this.selfPeerId) count++;
+    }
+    return count;
+  }
+
+  /** Allow a guest to open/claim an empty room if the original host never appeared */
+  claimHostNow(): void {
+    if (this.status !== 'connected') return;
+    this.createdRoom = true;
+    this.hostWaitTimedOut = false;
+    this.localProfile = { ...this.localProfile, isCreator: true };
+    if (this.playerState) {
+      void this.playerState.set(this.localProfile).catch(() => undefined);
+    }
+    if (this.roomSettingsState) {
+      void this.roomSettingsState.set(this.localSettings).catch(() => undefined);
+    }
+    this.checkHostMigration();
+    this.sendHello();
+    this.startDirectory();
+    this.syncPublicAdvertisement();
+    this.callbacks.onLobbyChange();
+  }
+
   /** Create or join a 4-letter rally room over zero-server WebRTC */
   async connectRoom(
     rawCode: string,
@@ -193,19 +278,31 @@ export class P2PMultiplayerClient {
     await this.leaveRoom();
 
     const code = sanitizeRoomCode(rawCode) || generateRoomCode();
+    const isCreate = Boolean(options?.isCreate);
+
+    // Stop directory while joining as Guest so all relay sockets focus cleanly on this room
+    if (!isCreate) {
+      this.stopDirectory();
+    }
+
     this.roomCode = code;
     this.status = 'connecting';
     this.lastError = '';
+    this.hostWaitTimedOut = false;
+    this.createdRoom = isCreate;
+    this.hasSeenRemotePeer = false;
     this.peerPings.clear();
     this.activePeerIds.clear();
-    this.wasHost = false;
+    this.remoteProfiles.clear();
+    this.wasHost = isCreate;
 
     const cleanName = driverName.trim().slice(0, 14) || 'Rally Driver';
     this.localProfile = {
       name: cleanName,
-      livery: options?.preferredLivery ?? 0,
+      livery: options?.preferredLivery ?? (isCreate ? 0 : 1),
       ready: false,
       joinedAt: Date.now(),
+      isCreator: isCreate,
     };
     this.localSettings = {
       stageIdx: options?.stageIdx ?? 0,
@@ -223,16 +320,13 @@ export class P2PMultiplayerClient {
           appId: APP_ID,
           identity: 'none',
           maxUsers: MAX_ONLINE_PLAYERS,
+          relayConfig: { urls: FAST_NOSTR_RELAYS, warnOnRelayFailure: false },
         },
         `rally-room-${code}`,
       );
       this.room = room;
 
-      const selfInfo = await room.getSelf();
-      this.selfPeerId = selfInfo.userId;
-      this.activePeerIds.add(this.selfPeerId);
-
-      // Synced per-player lobby state & shared room settings
+      // Register ALL listeners synchronously BEFORE any await so we never miss a fast peer join!
       const playerState = room.makeUserState<LobbyPlayerProfile | null>('player', null);
       const roomState = room.makeState<LobbyRoomSettings | null>('settings', null);
       const carAction = room.makeAction<Uint8Array>('car');
@@ -244,9 +338,15 @@ export class P2PMultiplayerClient {
       this.ctrlAction = ctrlAction;
 
       playerState.onChange(
-        (_val, ctx) => {
-          if (ctx.online && !ctx.removed) {
+        (val, ctx) => {
+          if (ctx.self) return;
+          if (ctx.removed || !val) {
+            this.remoteProfiles.delete(ctx.userId);
+          } else {
             this.activePeerIds.add(ctx.userId);
+            this.hasSeenRemotePeer = true;
+            this.hostWaitTimedOut = false;
+            this.remoteProfiles.set(ctx.userId, val);
           }
           this.reconcileLiveryCollision();
           this.checkHostMigration();
@@ -275,19 +375,41 @@ export class P2PMultiplayerClient {
       });
 
       ctrlAction.onMessage((msg, ctx) => {
+        if (msg.type === 'hello') {
+          this.activePeerIds.add(ctx.userId);
+          this.hasSeenRemotePeer = true;
+          this.hostWaitTimedOut = false;
+          this.remoteProfiles.set(ctx.userId, msg.profile);
+          if (msg.settings && !this.isHost()) {
+            this.localSettings = { ...msg.settings };
+          }
+          this.reconcileLiveryCollision();
+          this.checkHostMigration();
+          this.syncPublicAdvertisement();
+          this.callbacks.onLobbyChange();
+          return;
+        }
         this.callbacks.onControl(msg, ctx.userId);
       });
 
-      room.onPeerJoin(({ peerId, userId }) => {
-        this.activePeerIds.add(userId);
-        void this.measurePeerPing(peerId, userId);
-        this.checkHostMigration();
-        this.syncPublicAdvertisement();
-        this.callbacks.onLobbyChange();
-      });
+      room.onPeerJoin(
+        ({ peerId, userId }) => {
+          this.activePeerIds.add(userId);
+          this.hasSeenRemotePeer = true;
+          this.hostWaitTimedOut = false;
+          // Immediately exchange direct hello packets (profile + Host's room settings) over DataChannel!
+          this.sendHello(peerId);
+          void this.measurePeerPing(peerId, userId);
+          this.checkHostMigration();
+          this.syncPublicAdvertisement();
+          this.callbacks.onLobbyChange();
+        },
+        { replay: true },
+      );
 
       room.onPeerLeave(({ userId }) => {
         this.activePeerIds.delete(userId);
+        this.remoteProfiles.delete(userId);
         this.peerPings.delete(userId);
         this.checkHostMigration();
         this.syncPublicAdvertisement();
@@ -303,29 +425,66 @@ export class P2PMultiplayerClient {
           this.callbacks.onLobbyChange();
         } else if (err.code === 'relay-failed') {
           this.lastError = 'Signaling relay connection failed. Check internet connection.';
+          this.status = 'error';
           this.callbacks.onError(this.lastError);
           this.callbacks.onLobbyChange();
         }
       });
 
+      const selfInfo = await room.getSelf();
+      this.selfPeerId = selfInfo.userId;
+      this.activePeerIds.add(this.selfPeerId);
+
       await playerState.set(this.localProfile);
-      if (options?.isCreate) {
+      if (isCreate) {
         await roomState.set(this.localSettings);
       }
 
       this.status = 'connected';
       this.wasHost = this.isHost();
-      this.startDirectory();
-      this.syncPublicAdvertisement();
 
-      // Periodic ping measurement + open-room advertisement refresh
+      // Send a broadcast hello in case a peer already connected while getSelf() resolved
+      this.sendHello();
+
+      if (isCreate) {
+        this.startDirectory();
+        this.syncPublicAdvertisement();
+      } else {
+        // If joining a room and no Host answers within 10s, offer a clear fallback notice
+        this.hostWaitTimer = window.setTimeout(() => {
+          if (this.isWaitingForHost()) {
+            this.hostWaitTimedOut = true;
+            this.callbacks.onLobbyChange();
+          }
+        }, 10000);
+      }
+
+      // Refresh relay indicator briefly while WebSockets open
+      this.relayPollTimer = window.setInterval(() => {
+        if (this.status === 'connected') {
+          this.callbacks.onLobbyChange();
+          const stats = this.getRelayStats();
+          if (stats.open >= 3 && this.relayPollTimer !== null) {
+            window.clearInterval(this.relayPollTimer);
+            this.relayPollTimer = null;
+          }
+        }
+      }, 800);
+
+      // Periodic ping measurement + safety hello sync
       this.pingTimer = window.setInterval(() => {
         if (!this.room) return;
         const peers = this.room.getPeers();
         for (const [peerId, info] of Object.entries(peers)) {
-          void this.measurePeerPing(peerId, info.userId);
+          if (info.userId) {
+            this.activePeerIds.add(info.userId);
+            if (!this.remoteProfiles.has(info.userId)) {
+              this.sendHello(peerId);
+            }
+            void this.measurePeerPing(peerId, info.userId);
+          }
         }
-      }, 2600);
+      }, 2400);
 
       this.dirHeartbeatTimer = window.setInterval(() => {
         this.syncPublicAdvertisement();
@@ -359,7 +518,6 @@ export class P2PMultiplayerClient {
     const selfPlayer = players.find((p) => p.isSelf);
     if (!selfPlayer) return;
 
-    // If an earlier-joined player already owns our livery color, auto-pick the first free livery!
     const earlierTaken = new Set(
       players.filter((p) => p.slot < selfPlayer.slot).map((p) => p.livery),
     );
@@ -368,6 +526,7 @@ export class P2PMultiplayerClient {
         if (!earlierTaken.has(i)) {
           this.localProfile = { ...this.localProfile, livery: i };
           void this.playerState.set(this.localProfile).catch(() => undefined);
+          this.sendHello();
           break;
         }
       }
@@ -378,6 +537,10 @@ export class P2PMultiplayerClient {
     const nowHost = this.isHost();
     if (nowHost !== this.wasHost) {
       this.wasHost = nowHost;
+      if (nowHost && this.status === 'connected') {
+        this.startDirectory();
+        this.syncPublicAdvertisement();
+      }
       this.callbacks.onHostChanged(nowHost);
     }
   }
@@ -386,6 +549,14 @@ export class P2PMultiplayerClient {
     if (this.pingTimer !== null) {
       window.clearInterval(this.pingTimer);
       this.pingTimer = null;
+    }
+    if (this.relayPollTimer !== null) {
+      window.clearInterval(this.relayPollTimer);
+      this.relayPollTimer = null;
+    }
+    if (this.hostWaitTimer !== null) {
+      window.clearTimeout(this.hostWaitTimer);
+      this.hostWaitTimer = null;
     }
     if (this.dirHeartbeatTimer !== null) {
       window.clearInterval(this.dirHeartbeatTimer);
@@ -410,35 +581,53 @@ export class P2PMultiplayerClient {
     this.selfPeerId = '';
     this.status = 'idle';
     this.lastError = '';
+    this.hostWaitTimedOut = false;
+    this.createdRoom = false;
+    this.hasSeenRemotePeer = false;
     this.peerPings.clear();
     this.activePeerIds.clear();
+    this.remoteProfiles.clear();
     this.wasHost = false;
   }
 
   /** Ordered list of currently connected players (slot 0 = deterministic Host) */
   getPlayers(): ConnectedPlayerView[] {
-    if (!this.playerState || !this.selfPeerId) return [];
-    const all = this.playerState.getAll();
-    const list: Array<{ peerId: string; profile: LobbyPlayerProfile }> = [];
+    if (!this.selfPeerId) return [];
 
-    for (const [uid, prof] of Object.entries(all)) {
-      if (!prof) continue;
-      if (uid !== this.selfPeerId && !this.activePeerIds.has(uid)) continue;
-      list.push({ peerId: uid, profile: prof });
+    // Merge CRDT userState + direct hello profiles for instant, zero-lag visibility
+    const merged = new Map<string, LobbyPlayerProfile>();
+    if (this.playerState) {
+      const all = this.playerState.getAll();
+      for (const [uid, prof] of Object.entries(all)) {
+        if (!prof) continue;
+        if (uid !== this.selfPeerId && !this.activePeerIds.has(uid)) continue;
+        merged.set(uid, prof);
+      }
     }
-
-    // Ensure self is always represented immediately even before first CRDT roundtrip
-    if (!list.some((item) => item.peerId === this.selfPeerId)) {
-      list.push({ peerId: this.selfPeerId, profile: this.localProfile });
+    for (const [uid, prof] of this.remoteProfiles.entries()) {
+      if (uid === this.selfPeerId || this.activePeerIds.has(uid)) {
+        merged.set(uid, prof);
+      }
     }
+    merged.set(this.selfPeerId, this.localProfile);
 
-    list.sort((a, b) => a.profile.joinedAt - b.profile.joinedAt || a.peerId.localeCompare(b.peerId));
+    const list = [...merged.entries()].map(([peerId, profile]) => ({ peerId, profile }));
+
+    // Room creator ALWAYS sorts first (even across devices with skewed clocks!), then joinedAt, then peerId
+    list.sort(
+      (a, b) =>
+        (b.profile.isCreator ? 1 : 0) - (a.profile.isCreator ? 1 : 0) ||
+        a.profile.joinedAt - b.profile.joinedAt ||
+        a.peerId.localeCompare(b.peerId),
+    );
+
+    const waitingHost = this.isWaitingForHost();
 
     return list.slice(0, MAX_ONLINE_PLAYERS).map((item, idx) => ({
       peerId: item.peerId,
       slot: idx,
       isSelf: item.peerId === this.selfPeerId,
-      isHost: idx === 0,
+      isHost: !waitingHost && idx === 0,
       name: item.profile.name,
       livery: item.profile.livery,
       ready: item.profile.ready,
@@ -452,6 +641,7 @@ export class P2PMultiplayerClient {
   }
 
   isHost(): boolean {
+    if (this.isWaitingForHost()) return false;
     const players = this.getPlayers();
     return players.length > 0 && players[0].isSelf;
   }
@@ -472,6 +662,7 @@ export class P2PMultiplayerClient {
     if (this.playerState) {
       void this.playerState.set(this.localProfile).catch(() => undefined);
     }
+    this.sendHello();
     this.callbacks.onLobbyChange();
   }
 
@@ -480,6 +671,7 @@ export class P2PMultiplayerClient {
     if (this.playerState) {
       void this.playerState.set(this.localProfile).catch(() => undefined);
     }
+    this.sendHello();
     this.callbacks.onLobbyChange();
   }
 
@@ -489,6 +681,7 @@ export class P2PMultiplayerClient {
     if (this.playerState) {
       void this.playerState.set(this.localProfile).catch(() => undefined);
     }
+    this.sendHello();
     this.syncPublicAdvertisement();
     this.callbacks.onLobbyChange();
   }
@@ -499,6 +692,7 @@ export class P2PMultiplayerClient {
     if (this.roomSettingsState) {
       void this.roomSettingsState.set(this.localSettings).catch(() => undefined);
     }
+    this.sendHello();
     this.syncPublicAdvertisement();
     this.callbacks.onLobbyChange();
   }

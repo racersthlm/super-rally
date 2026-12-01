@@ -121,6 +121,7 @@ export interface LobbyPlayerProfile {
   livery: number;
   ready: boolean;
   joinedAt: number;
+  isCreator: boolean;
 }
 
 export interface LobbyRoomSettings {
@@ -149,6 +150,11 @@ export interface RaceSlotAssignment {
 }
 
 export type NetControlMessage =
+  | {
+      type: 'hello';
+      profile: LobbyPlayerProfile;
+      settings?: LobbyRoomSettings | null;
+    }
   | {
       type: 'race_start';
       raceId: number;

@@ -2162,13 +2162,20 @@ export class RallyGame {
     ).join('');
 
     const curStage = TRACKS[settings.stageIdx % TRACKS.length] ?? TRACKS[0];
+    const waitingForHost = this.net.isWaitingForHost();
+    const relayStats = this.net.getRelayStats();
+    const statusLine = connecting
+      ? 'Connecting to P2P Relays…'
+      : waitingForHost
+        ? `Connecting to Host in ${escapeHtml(this.net.roomCode)}… · Relays ${relayStats.open}/${relayStats.total}`
+        : `${settings.isPublic ? 'Public Room' : 'Private Room'} · ${players.length}/${MAX_ONLINE_PLAYERS} Drivers · Relays ${relayStats.open}/${relayStats.total}`;
 
     el.innerHTML = `
       <div class="glass-modal wide">
         <div class="room-code-banner">
           <div>
             <div class="modal-eyebrow" style="margin-bottom:2px;">
-              <span class="online-badge-dot"></span>${connecting ? 'Connecting to P2P Relays…' : settings.isPublic ? 'Public Room' : 'Private Room'} &middot; ${players.length}/${MAX_ONLINE_PLAYERS} Drivers
+              <span class="online-badge-dot"></span>${statusLine}
             </div>
             <div class="room-code-big">${escapeHtml(this.net.roomCode)}</div>
           </div>
@@ -2180,6 +2187,14 @@ export class RallyGame {
         </div>
 
         ${this.lobbyNotice ? `<div class="lobby-error-banner" style="margin-top:10px;">${escapeHtml(this.lobbyNotice)}</div>` : ''}
+        ${
+          waitingForHost && this.net.hostWaitTimedOut
+            ? `<div class="lobby-error-banner" style="margin-top:10px; display:flex; align-items:center; justify-content:space-between; gap:12px; background:rgba(245,158,11,0.16); border-color:rgba(245,158,11,0.45); color:#fef3c7;">
+                <span>Still searching for Host in <strong>${escapeHtml(this.net.roomCode)}</strong>. Keep the host tab open on the same version, or take over as Host.</span>
+                <button class="mini-btn" id="btn-claim-host" style="flex-shrink:0;">Become Host</button>
+              </div>`
+            : ''
+        }
 
         <div class="lobby-grid">
           <div class="lobby-panel">
@@ -2215,13 +2230,19 @@ export class RallyGame {
               ? `<button class="btn-modern primary" id="btn-start-online" ${connecting ? 'disabled' : ''}>
                   ${allGuestsReady ? 'Start Race &#8594;' : 'Start Race Anyway &#8594;'}
                 </button>`
-              : `<button class="btn-modern ${selfPlayer?.ready ? 'secondary' : 'primary'}" id="btn-toggle-ready" ${connecting ? 'disabled' : ''}>
-                  ${selfPlayer?.ready ? 'Ready ✓ (Click to Cancel)' : 'Ready Up ✓'}
-                </button>`
+              : waitingForHost
+                ? `<button class="btn-modern" disabled>Waiting for Host…</button>`
+                : `<button class="btn-modern ${selfPlayer?.ready ? 'secondary' : 'primary'}" id="btn-toggle-ready" ${connecting ? 'disabled' : ''}>
+                    ${selfPlayer?.ready ? 'Ready ✓ (Click to Cancel)' : 'Ready Up ✓'}
+                  </button>`
           }
         </div>
       </div>
     `;
+
+    el.querySelector('#btn-claim-host')?.addEventListener('click', () => {
+      this.net.claimHostNow();
+    });
 
     el.querySelector('#btn-copy-invite')?.addEventListener('click', () => {
       const shareUrl = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(this.net.roomCode)}`;
