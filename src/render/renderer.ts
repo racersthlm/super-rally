@@ -11,6 +11,7 @@ import {
   GhostSample,
   HUD_HEIGHT,
   PlayerCount,
+  PowerUpBox,
   SCREEN_HEIGHT,
   SCREEN_WIDTH,
   TornadoHazard,
@@ -18,6 +19,7 @@ import {
   TrackPropState,
   WORLD_HEIGHT,
   WORLD_WIDTH,
+  WorldPowerUpHazard,
   WrenchPickup,
 } from '../types';
 
@@ -25,6 +27,8 @@ export interface RenderContextState {
   track: BakedTrack;
   cars: CarState[];
   wrenches: WrenchPickup[];
+  powerUpBoxes: PowerUpBox[];
+  powerUpHazards: WorldPowerUpHazard[];
   props: TrackPropState[];
   debris: CarDebrisPiece[];
   tornado: TornadoHazard;
@@ -592,10 +596,58 @@ export class GameRenderer {
     const finalLap = state.cars.some((c) => c.lap >= TOTAL_LAPS);
     this.drawSpectators(state.track, state.time, finalLap);
 
-    // 2. Ground layer wrenches & destructible rally cones / hay bales
+    // 2. Ground layer wrenches, power-up mystery boxes, active hazards & destructible rally cones / hay bales
     for (const w of state.wrenches) {
       if (w.active && w.layer === 0) {
         drawGoldenWrench(ctx, w.x, w.y, w.spinPhase);
+      }
+    }
+    for (const b of state.powerUpBoxes) {
+      if (!b.active) continue;
+      const bx = Math.round(b.x);
+      const by = Math.round(b.y - Math.sin(b.spinPhase * 1.4) * 2);
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(bx - 4, by - 4, 8, 8);
+      ctx.strokeStyle = '#facc15';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(bx - 4, by - 4, 8, 8);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 7px monospace';
+      ctx.fillText('?', bx - 2, by - 3);
+    }
+    for (const hz of state.powerUpHazards) {
+      const hx = Math.round(hz.x);
+      const hy = Math.round(hz.y - hz.z * 0.7);
+      if (hz.kind === 'oil') {
+        ctx.fillStyle = 'rgba(24, 16, 46, 0.85)';
+        ctx.beginPath();
+        ctx.ellipse(hx, hy, hz.radius * 0.8, hz.radius * 0.6, 0, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (hz.kind === 'mine') {
+        ctx.fillStyle = '#1f2937';
+        ctx.beginPath();
+        ctx.arc(hx, hy, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = Math.sin(state.time * 18) > 0 ? '#ff3b30' : '#7f1d1d';
+        ctx.beginPath();
+        ctx.arc(hx, hy, 2, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (hz.kind === 'rocket') {
+        ctx.fillStyle = '#ff3b30';
+        ctx.fillRect(hx - 3, hy - 3, 6, 6);
+        ctx.fillStyle = '#fde047';
+        ctx.fillRect(hx - 1, hy - 1, 2, 2);
+      } else if (hz.kind === 'ice_wave') {
+        ctx.fillStyle = '#7dd3fc';
+        ctx.beginPath();
+        ctx.arc(hx, hy, 5, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (hz.kind === 'shockwave') {
+        ctx.strokeStyle = '#f472b6';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(hx, hy, hz.radius, 0, Math.PI * 2);
+        ctx.stroke();
       }
     }
     for (const p of state.props) {

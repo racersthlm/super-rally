@@ -58,6 +58,7 @@ export function computeAIInput(
         down: false,
         handbrake: false,
         boost: false,
+        powerUp: false,
       };
     }
     return {
@@ -67,6 +68,7 @@ export function computeAIInput(
       down: true,
       handbrake: false,
       boost: false,
+      powerUp: false,
     };
   }
 
@@ -276,5 +278,6 @@ export function computeAIInput(
     down: shouldBrake && speed > 58,
     handbrake: shouldHandbrake,
     boost: wantsBoost,
+    powerUp: false,
   };
 }

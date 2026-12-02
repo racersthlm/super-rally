@@ -8,6 +8,7 @@ import {
   createFreshDamage,
   createFreshSuspension,
   InputState,
+  PowerUpKind,
   RoadBumpKind,
   SurfaceType,
   TornadoHazard,
@@ -43,6 +44,10 @@ export interface PhysicsEvents {
   wrenchPicked: Array<{ carId: number; isHuman: boolean }>;
   rampLaunch: Array<{ carId: number; isHuman: boolean }>;
   oilSpin: Array<{ carId: number; isHuman: boolean }>;
+  powerUpPicked: Array<{ carId: number; kind: PowerUpKind; isHuman: boolean }>;
+  powerUpUsed: Array<{ carId: number; kind: PowerUpKind; isHuman: boolean }>;
+  powerUpHit: Array<{ carId: number; kind: PowerUpKind; blocked: boolean; isHuman: boolean }>;
+  antigravDrop: Array<{ carId: number; isHuman: boolean }>;
   screenShake: number;
 }
 
@@ -60,6 +65,10 @@ export function createEmptyEvents(): PhysicsEvents {
     wrenchPicked: [],
     rampLaunch: [],
     oilSpin: [],
+    powerUpPicked: [],
+    powerUpUsed: [],
+    powerUpHit: [],
+    antigravDrop: [],
     screenShake: 0,
   };
 }
@@ -1076,6 +1085,91 @@ export function stepCarPhysics(
     car.currentSurface = rawSurface;
   }
 
+  // Tick active Mario-Kart style power-up timers!
+  const pu = car.powerUps;
+  if (pu.starTimer > 0) pu.starTimer = Math.max(0, pu.starTimer - dt);
+  if (pu.shieldTimer > 0) pu.shieldTimer = Math.max(0, pu.shieldTimer - dt);
+  if (pu.megaBoostTimer > 0) pu.megaBoostTimer = Math.max(0, pu.megaBoostTimer - dt);
+  if (pu.empSlowTimer > 0) pu.empSlowTimer = Math.max(0, pu.empSlowTimer - dt);
+  if (pu.frozenTimer > 0) pu.frozenTimer = Math.max(0, pu.frozenTimer - dt);
+  if (pu.magnetTimer > 0) {
+    pu.magnetTimer = Math.max(0, pu.magnetTimer - dt);
+    if (pu.magnetTimer <= 0) pu.magnetTargetId = -1;
+  }
+
+  // ANTI-GRAVITY HOVER: Float 3 meters (z = 11.5) above the track — INSTANTLY falls down if outside the track!
+  let isHovering = false;
+  if (pu.antigravTimer > 0) {
+    pu.antigravTimer = Math.max(0, pu.antigravTimer - dt);
+    const outsideTrack = rawSurface === SurfaceType.Wall || rawSurface === SurfaceType.OffTrack;
+    if (outsideTrack) {
+      // Instantly lose anti-gravity outside the track and plummet straight down!
+      pu.antigravTimer = 0;
+      car.vz = Math.min(car.vz, -58);
+      for (let k = 0; k < 12; k++) {
+        const a = (k / 12) * Math.PI * 2;
+        particles.spawn(car.x, car.y, Math.cos(a) * 44, Math.sin(a) * 44, 0.3, 2.5, '#22d3ee', car.layer);
+      }
+      events.antigravDrop.push({ carId: car.id, isHuman: car.isHuman && !car.isRemoteHuman });
+    } else if (pu.antigravTimer > 0) {
+      isHovering = true;
+      const hoverTargetZ = 11.5 + Math.sin(raceTime * 6.5 + car.id) * 0.55;
+      car.vz = (hoverTargetZ - car.z) * 14;
+      car.z = Math.max(0, car.z + car.vz * dt);
+      car.suspension.noseStandAngle *= Math.exp(-12 * dt);
+      car.suspension.noseStandVel = 0;
+      if (Math.random() < 0.55) {
+        particles.spawn(
+          car.x + (Math.random() - 0.5) * 6,
+          car.y + (Math.random() - 0.5) * 6,
+          -car.vx * 0.15 + (Math.random() - 0.5) * 20,
+          -car.vy * 0.15 + (Math.random() - 0.5) * 20,
+          0.22,
+          2.2,
+          Math.random() < 0.5 ? '#22d3ee' : '#e0f2fe',
+          car.layer,
+        );
+      }
+    }
+  }
+
+  // Active power-up ambient particles (Star rainbow trail, EMP sparks, Cryo frost)
+  if (pu.starTimer > 0 && Math.random() < 0.75) {
+    const cols = ['#facc15', '#ff453a', '#38bdf8', '#4ade80', '#f472b6'];
+    particles.spawn(
+      car.x + (Math.random() - 0.5) * 8,
+      car.y + (Math.random() - 0.5) * 8,
+      -car.vx * 0.2 + (Math.random() - 0.5) * 32,
+      -car.vy * 0.2 + (Math.random() - 0.5) * 32,
+      0.28,
+      2.6,
+      cols[Math.floor(Math.random() * cols.length)],
+      car.layer,
+    );
+  } else if (pu.empSlowTimer > 0 && Math.random() < 0.5) {
+    particles.spawn(
+      car.x + (Math.random() - 0.5) * 8,
+      car.y + (Math.random() - 0.5) * 8,
+      (Math.random() - 0.5) * 45,
+      (Math.random() - 0.5) * 45,
+      0.16,
+      2.3,
+      '#fde047',
+      car.layer,
+    );
+  } else if (pu.frozenTimer > 0 && Math.random() < 0.55) {
+    particles.spawn(
+      car.x + (Math.random() - 0.5) * 8,
+      car.y + (Math.random() - 0.5) * 8,
+      (Math.random() - 0.5) * 24,
+      (Math.random() - 0.5) * 24,
+      0.28,
+      2.3,
+      '#bfdbfe',
+      car.layer,
+    );
+  }
+
   // Upgrade bonuses (0..5 levels)
   const tireLvl = car.upgrades.tires;
   const suspLvl = car.upgrades.suspension;
@@ -1086,22 +1180,44 @@ export function stepCarPhysics(
   const aiHunting = !car.isHuman && aiMult > 1.08;
   // Subtle arcade engine damage trim only when heavily battered (< 45 HP) — keeps racing fun & rewards Wrench repair!
   const dmgSpeedMult = car.damage.health < 45 ? 0.94 + (car.damage.health / 45) * 0.06 : 1.0;
-  const baseMaxSpeed = (182 + speedLvl * 9.0) * speedScale * aiMult * dmgSpeedMult;
-  const baseAccel = (210 + turboLvl * 18) * accelScale * (car.isHuman ? 1.0 : 1.0 + Math.max(0, aiMult - 1.0) * 1.45);
+  const powerUpSpeedMult =
+    (pu.starTimer > 0 ? 1.32 : 1.0) *
+    (pu.megaBoostTimer > 0 ? 1.24 : 1.0) *
+    (isHovering ? 1.12 : 1.0) *
+    (pu.empSlowTimer > 0 ? 0.58 : 1.0);
+  const powerUpAccelMult =
+    (pu.starTimer > 0 ? 1.45 : 1.0) *
+    (pu.megaBoostTimer > 0 ? 1.55 : 1.0) *
+    (isHovering ? 1.18 : 1.0) *
+    (pu.empSlowTimer > 0 ? 0.55 : 1.0);
+  const baseMaxSpeed = (182 + speedLvl * 9.0) * speedScale * aiMult * dmgSpeedMult * powerUpSpeedMult;
+  const baseAccel =
+    (210 + turboLvl * 18) *
+    accelScale *
+    powerUpAccelMult *
+    (car.isHuman ? 1.0 : 1.0 + Math.max(0, aiMult - 1.0) * 1.45);
   const baseBrake = 250 * Math.max(0.85, speedScale);
-  const baseSteerRate = (4.15 + tireLvl * 0.14) * (speedScale < 0.95 ? 0.98 : 1.0);
+  const baseSteerRate =
+    (4.15 + tireLvl * 0.14) * (speedScale < 0.95 ? 0.98 : 1.0) * (pu.frozenTimer > 0 ? 0.65 : 1.0);
 
   const surf = SURFACES[car.currentSurface];
 
   // Tires refine drift precision without making loose surfaces feel glued on rails
   const gripBonus = tireLvl * 0.006;
   let targetLatRetention = Math.max(0.88, surf.lateralRetention - gripBonus);
+  if (pu.frozenTimer > 0) {
+    targetLatRetention = 0.99; // Cryo Freeze turns tires into pure skating ice!
+  }
 
-  // Suspension mitigates Mud & Water slowdown (hunting AI also masks catch-up with Sega Rally surface grip!)
+  // Suspension mitigates Mud & Water slowdown (Anti-Grav, Star & Mega Boost ignore ground mud/water!)
   let targetAccelMult = surf.accelMult;
   let targetMaxMult = surf.maxSpeedMult;
   let targetDrag = surf.linearDrag;
-  if (car.currentSurface === SurfaceType.Mud || car.currentSurface === SurfaceType.Water) {
+  if (isHovering || pu.starTimer > 0 || pu.megaBoostTimer > 0) {
+    targetAccelMult = Math.max(targetAccelMult, 1.02);
+    targetMaxMult = Math.max(targetMaxMult, 1.02);
+    targetDrag = Math.max(targetDrag, 0.993);
+  } else if (car.currentSurface === SurfaceType.Mud || car.currentSurface === SurfaceType.Water) {
     const mudRelief = suspLvl * 0.04 + (aiHunting ? 0.16 : 0);
     targetAccelMult = Math.min(0.98, surf.accelMult + mudRelief);
     targetMaxMult = Math.min(0.97, surf.maxSpeedMult + mudRelief);
@@ -1110,8 +1226,8 @@ export function stepCarPhysics(
 
   // Authentic Classic 2WD Rear-Wheel-Drive Rally Oversteer Model (Lancia 037 / Escort Mk2)!
   // Compute current body sideslip angle (beta) — stomping the gas in turns breaks the rear wheels loose into wild oversteer!
-  const isAirborne = car.z > 0.5;
-  const rearHasGrip = !isAirborne && car.suspension.rearGrounded;
+  const isAirborne = !isHovering && car.z > 0.5;
+  const rearHasGrip = isHovering || (!isAirborne && car.suspension.rearGrounded);
   car.suspension.throttleActive = Boolean(input.up || car.boosting);
   const curSpeed = Math.hypot(car.vx, car.vy);
   const curFx = Math.cos(car.angle);
@@ -1163,9 +1279,12 @@ export function stepCarPhysics(
     targetDrag *= 0.994;
   }
 
-  // Recharging Turbo Boost logic (must recharge to >= 50% before engaging; drifts recharge 1.75x faster!)
-  const wantsBoost = input.boost && !isAirborne && car.spinTimer <= 0;
-  if (wantsBoost && (car.boosting ? car.turboEnergy > 0.5 : car.turboEnergy >= 50)) {
+  // Recharging Turbo Boost logic (must recharge to >= 50% before engaging; Hyper Jet power-up forces boost ON!)
+  const wantsBoost = (input.boost || pu.megaBoostTimer > 0) && !isAirborne && car.spinTimer <= 0;
+  if (pu.megaBoostTimer > 0) {
+    car.boosting = true;
+    car.turboEnergy = 100;
+  } else if (wantsBoost && (car.boosting ? car.turboEnergy > 0.5 : car.turboEnergy >= 50)) {
     car.boosting = true;
     car.turboEnergy = Math.max(0, car.turboEnergy - 46 * dt);
     car.turboCooldown = 1.2;
@@ -1191,13 +1310,18 @@ export function stepCarPhysics(
   car.effectiveMaxSpeed += (targetMaxMult - car.effectiveMaxSpeed) * blend;
   car.effectiveSteer += (surf.steerMult - car.effectiveSteer) * blend;
 
-  // Oil slick spinout trigger
-  if (!isAirborne && car.currentSurface === SurfaceType.Oil && car.spinTimer <= 0) {
+  // Oil slick spinout trigger (Anti-Gravity hovers right over oil; Star & Shield block it!)
+  if (!isAirborne && !isHovering && car.currentSurface === SurfaceType.Oil && car.spinTimer <= 0 && pu.starTimer <= 0) {
     const speed = Math.hypot(car.vx, car.vy);
     if (speed > 45) {
-      car.spinTimer = 0.58;
-      car.angularVel = (Math.random() < 0.5 ? 1 : -1) * 11.5;
-      events.oilSpin.push({ carId: car.id, isHuman: car.isHuman });
+      if (pu.shieldTimer > 0) {
+        pu.shieldTimer = 0;
+        events.powerUpHit.push({ carId: car.id, kind: 'shield', blocked: true, isHuman: car.isHuman && !car.isRemoteHuman });
+      } else {
+        car.spinTimer = 0.58;
+        car.angularVel = (Math.random() < 0.5 ? 1 : -1) * 11.5;
+        events.oilSpin.push({ carId: car.id, isHuman: car.isHuman });
+      }
     }
   }
 
@@ -1240,7 +1364,7 @@ export function stepCarPhysics(
   let forwardVel = car.vx * fx + car.vy * fy;
   let lateralVel = car.vx * rx + car.vy * ry;
 
-  const isInFlight = car.vz > 0 || (!onRampSlope && car.z > 0.5);
+  const isInFlight = !isHovering && (car.vz > 0 || (!onRampSlope && car.z > 0.5));
 
   if (car.spinTimer > 0) {
     car.spinTimer -= dt;
@@ -1248,7 +1372,7 @@ export function stepCarPhysics(
     car.vx *= 0.985;
     car.vy *= 0.985;
   } else if (!isInFlight) {
-    if (!onRampSlope && car.z > 0) {
+    if (!onRampSlope && !isHovering && car.z > 0) {
       car.z = Math.max(0, car.z - 40 * dt);
     }
     // Steering: classic 2WD RWD turn-in + throttle-induced power-oversteer yaw kick!
@@ -1728,6 +1852,31 @@ export function resolveCarCollisions(
         const rvx = b.vx - a.vx;
         const rvy = b.vy - a.vy;
         const relNormal = rvx * nx + rvy * ny;
+
+        // Super Star invincible ramming!
+        const starMidX = (a.x + b.x) * 0.5;
+        const starMidY = (a.y + b.y) * 0.5;
+        if (a.powerUps.starTimer > 0 && b.powerUps.starTimer <= 0) {
+          b.vx += nx * 165;
+          b.vy += ny * 165;
+          b.vz = Math.max(b.vz, 92);
+          b.z = Math.max(b.z, 2.0);
+          b.spinTimer = Math.max(b.spinTimer, 0.95);
+          b.angularVel = (Math.random() < 0.5 ? 1 : -1) * 11;
+          particles.emitExplosion(starMidX, starMidY, a.layer);
+          events.powerUpHit.push({ carId: b.id, kind: 'nitro_star', blocked: false, isHuman: b.isHuman && !b.isRemoteHuman });
+          continue;
+        } else if (b.powerUps.starTimer > 0 && a.powerUps.starTimer <= 0) {
+          a.vx -= nx * 165;
+          a.vy -= ny * 165;
+          a.vz = Math.max(a.vz, 92);
+          a.z = Math.max(a.z, 2.0);
+          a.spinTimer = Math.max(a.spinTimer, 0.95);
+          a.angularVel = (Math.random() < 0.5 ? 1 : -1) * 11;
+          particles.emitExplosion(starMidX, starMidY, b.layer);
+          events.powerUpHit.push({ carId: a.id, kind: 'nitro_star', blocked: false, isHuman: a.isHuman && !a.isRemoteHuman });
+          continue;
+        }
 
         // Big retro arcade bumper-car bounce!
         const closing = Math.max(0, -relNormal);

@@ -338,6 +338,78 @@ export function createFreshSuspension(): CarSuspensionState {
   };
 }
 
+export type PowerUpKind =
+  | 'oil_drop'
+  | 'antigrav'
+  | 'rocket'
+  | 'nitro_star'
+  | 'mine'
+  | 'emp_shock'
+  | 'shockwave'
+  | 'mega_boost'
+  | 'spring_jump'
+  | 'shield'
+  | 'ice_freeze'
+  | 'swap_warp';
+
+export interface PowerUpBox {
+  x: number;
+  y: number;
+  layer: 0 | 1;
+  active: boolean;
+  respawnTimer: number;
+  spinPhase: number;
+}
+
+export type PowerUpHazardKind = 'oil' | 'mine' | 'rocket' | 'ice_wave' | 'shockwave';
+
+export interface WorldPowerUpHazard {
+  id: number;
+  kind: PowerUpHazardKind;
+  ownerId: number;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  angle: number;
+  layer: 0 | 1;
+  radius: number;
+  maxRadius: number;
+  life: number;
+  maxLife: number;
+  armTimer: number;
+  targetCarId: number;
+}
+
+export interface CarPowerUpState {
+  held: PowerUpKind | null;
+  antigravTimer: number;
+  starTimer: number;
+  shieldTimer: number;
+  megaBoostTimer: number;
+  empSlowTimer: number;
+  frozenTimer: number;
+  magnetTimer: number;
+  magnetTargetId: number;
+  aiUseDelay: number;
+}
+
+export function createFreshPowerUps(): CarPowerUpState {
+  return {
+    held: null,
+    antigravTimer: 0,
+    starTimer: 0,
+    shieldTimer: 0,
+    megaBoostTimer: 0,
+    empSlowTimer: 0,
+    frozenTimer: 0,
+    magnetTimer: 0,
+    magnetTargetId: -1,
+    aiUseDelay: 0,
+  };
+}
+
 export interface InputState {
   left: boolean;
   right: boolean;
@@ -345,6 +417,7 @@ export interface InputState {
   down: boolean;
   handbrake: boolean;
   boost: boolean;
+  powerUp: boolean;
 }
 
 export interface CarState {
@@ -434,6 +507,8 @@ export interface CarState {
   /** GTA-style directional arcade damage & visible 4-corner spring-damper suspension */
   damage: CarDamageState;
   suspension: CarSuspensionState;
+  /** Mario-Kart style crazy power-ups (only latest picked up is held, activated with Space!) */
+  powerUps: CarPowerUpState;
 
   /** AI state */
   aiTargetOffset: number;

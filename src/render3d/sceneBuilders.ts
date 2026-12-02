@@ -1834,3 +1834,225 @@ export function createHayBaleMesh3D(): THREE.Group {
   }
   return g;
 }
+
+
+/** Build Mario-Kart style floating translucent Mystery Power-Up Item Box with glowing core! */
+export function createPowerUpBoxMesh3D(): {
+  root: THREE.Group;
+  outer: THREE.Mesh;
+  core: THREE.Mesh;
+  ring: THREE.Mesh;
+} {
+  const root = new THREE.Group();
+
+  const outerMat = new THREE.MeshStandardMaterial({
+    color: 0x38bdf8,
+    emissive: 0x1d4ed8,
+    emissiveIntensity: 0.65,
+    roughness: 0.15,
+    metalness: 0.25,
+    transparent: true,
+    opacity: 0.78,
+  });
+  const outer = new THREE.Mesh(new THREE.BoxGeometry(5.6, 5.6, 5.6), outerMat);
+  outer.castShadow = true;
+  root.add(outer);
+
+  const coreMat = new THREE.MeshBasicMaterial({ color: 0xfff59d });
+  const core = new THREE.Mesh(new THREE.OctahedronGeometry(2.3, 0), coreMat);
+  root.add(core);
+
+  const ringMat = new THREE.MeshBasicMaterial({ color: 0xf472b6, transparent: true, opacity: 0.72 });
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(4.4, 0.32, 8, 20), ringMat);
+  ring.rotation.x = Math.PI * 0.5;
+  root.add(ring);
+
+  return { root, outer, core, ring };
+}
+
+/** Pooled per-car 3D active power-up visuals: Anti-Grav hover disc, Plasma Shield dome, Star aura, Cryo frost */
+export function createCarPowerUpAura3D(): {
+  root: THREE.Group;
+  hoverRing: THREE.Mesh;
+  hoverBeam: THREE.Mesh;
+  shieldDome: THREE.Mesh;
+  starShell: THREE.Mesh;
+  iceShell: THREE.Mesh;
+} {
+  const root = new THREE.Group();
+
+  // Glowing cyan anti-gravity repulsor ring + soft beam underneath the floating car
+  const hoverRingMat = new THREE.MeshBasicMaterial({
+    color: 0x22d3ee,
+    transparent: true,
+    opacity: 0.88,
+  });
+  const hoverRing = new THREE.Mesh(new THREE.TorusGeometry(5.8, 0.55, 8, 24), hoverRingMat);
+  hoverRing.rotation.x = Math.PI * 0.5;
+  hoverRing.position.y = -1.2;
+  hoverRing.visible = false;
+  root.add(hoverRing);
+
+  const hoverBeamMat = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.28,
+    side: THREE.DoubleSide,
+  });
+  const hoverBeam = new THREE.Mesh(new THREE.CylinderGeometry(4.2, 6.2, 10.5, 14, 1, true), hoverBeamMat);
+  hoverBeam.position.y = -6.2;
+  hoverBeam.visible = false;
+  root.add(hoverBeam);
+
+  // Translucent cyan plasma shield dome
+  const shieldMat = new THREE.MeshStandardMaterial({
+    color: 0x67e8f9,
+    emissive: 0x06b6d4,
+    emissiveIntensity: 0.75,
+    roughness: 0.1,
+    metalness: 0.1,
+    transparent: true,
+    opacity: 0.34,
+  });
+  const shieldDome = new THREE.Mesh(new THREE.SphereGeometry(7.6, 16, 12), shieldMat);
+  shieldDome.scale.set(1.22, 0.72, 0.85);
+  shieldDome.position.y = 2.0;
+  shieldDome.visible = false;
+  root.add(shieldDome);
+
+  // Rainbow Super Star shimmering shell
+  const starMat = new THREE.MeshBasicMaterial({
+    color: 0xfacc15,
+    transparent: true,
+    opacity: 0.42,
+    wireframe: true,
+  });
+  const starShell = new THREE.Mesh(new THREE.IcosahedronGeometry(7.5, 1), starMat);
+  starShell.scale.set(1.25, 0.78, 0.86);
+  starShell.position.y = 2.2;
+  starShell.visible = false;
+  root.add(starShell);
+
+  // Cryo Freeze ice crystal block around frozen car
+  const iceMat = new THREE.MeshStandardMaterial({
+    color: 0xbae6fd,
+    emissive: 0x38bdf8,
+    emissiveIntensity: 0.5,
+    roughness: 0.08,
+    transparent: true,
+    opacity: 0.48,
+    flatShading: true,
+  });
+  const iceShell = new THREE.Mesh(new THREE.DodecahedronGeometry(6.8, 0), iceMat);
+  iceShell.scale.set(1.3, 0.7, 0.88);
+  iceShell.position.y = 2.0;
+  iceShell.visible = false;
+  root.add(iceShell);
+
+  return { root, hoverRing, hoverBeam, shieldDome, starShell, iceShell };
+}
+
+/** Pooled 3D world power-up hazard/projectile bundle (switches child visibility by kind!) */
+export function createPowerUpHazardMesh3D(): {
+  root: THREE.Group;
+  oilMesh: THREE.Mesh;
+  mineGroup: THREE.Group;
+  mineLight: THREE.Mesh;
+  rocketGroup: THREE.Group;
+  iceWaveMesh: THREE.Mesh;
+  shockRing: THREE.Mesh;
+} {
+  const root = new THREE.Group();
+
+  // 1. Glossy iridescent black Oil Slick
+  const oilMat = new THREE.MeshStandardMaterial({
+    color: 0x110e1c,
+    emissive: 0x2e1065,
+    emissiveIntensity: 0.45,
+    roughness: 0.08,
+    metalness: 0.75,
+  });
+  const oilMesh = new THREE.Mesh(new THREE.CylinderGeometry(11.5, 12.2, 0.35, 16), oilMat);
+  oilMesh.position.y = 0.2;
+  oilMesh.scale.set(1.15, 1, 0.88);
+  oilMesh.visible = false;
+  root.add(oilMesh);
+
+  // 2. Armed Proximity Blast Mine with blinking red beacon
+  const mineGroup = new THREE.Group();
+  const mineBody = new THREE.Mesh(
+    new THREE.CylinderGeometry(3.8, 4.6, 1.8, 10),
+    new THREE.MeshStandardMaterial({ color: 0x1f2430, roughness: 0.5, metalness: 0.7 }),
+  );
+  mineBody.position.y = 0.9;
+  mineBody.castShadow = true;
+  mineGroup.add(mineBody);
+  const mineLight = new THREE.Mesh(
+    new THREE.SphereGeometry(1.5, 10, 8),
+    new THREE.MeshBasicMaterial({ color: 0xff3b30 }),
+  );
+  mineLight.position.y = 2.1;
+  mineGroup.add(mineLight);
+  const mineRing = new THREE.Mesh(
+    new THREE.TorusGeometry(6.5, 0.22, 6, 20),
+    new THREE.MeshBasicMaterial({ color: 0xff5a1f, transparent: true, opacity: 0.65 }),
+  );
+  mineRing.rotation.x = Math.PI * 0.5;
+  mineRing.position.y = 0.25;
+  mineGroup.add(mineRing);
+  mineGroup.visible = false;
+  root.add(mineGroup);
+
+  // 3. Blazing Red Homing Rocket
+  const rocketGroup = new THREE.Group();
+  const rBody = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.4, 1.5, 7.6, 10),
+    new THREE.MeshStandardMaterial({ color: 0xff2d20, emissive: 0x800c00, roughness: 0.25, metalness: 0.4 }),
+  );
+  rBody.rotation.z = -Math.PI * 0.5;
+  rBody.castShadow = true;
+  rocketGroup.add(rBody);
+  const rNose = new THREE.Mesh(
+    new THREE.ConeGeometry(1.42, 3.2, 10),
+    new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.2 }),
+  );
+  rNose.rotation.z = -Math.PI * 0.5;
+  rNose.position.x = 5.4;
+  rocketGroup.add(rNose);
+  const rFlame = new THREE.Mesh(
+    new THREE.ConeGeometry(1.25, 3.8, 8),
+    new THREE.MeshBasicMaterial({ color: 0xfacc15 }),
+  );
+  rFlame.rotation.z = Math.PI * 0.5;
+  rFlame.position.x = -5.4;
+  rocketGroup.add(rFlame);
+  rocketGroup.visible = false;
+  root.add(rocketGroup);
+
+  // 4. Cryo Freeze Wave crystal chevron
+  const iceWaveMat = new THREE.MeshStandardMaterial({
+    color: 0x7dd3fc,
+    emissive: 0x0284c7,
+    emissiveIntensity: 0.85,
+    roughness: 0.12,
+    transparent: true,
+    opacity: 0.84,
+  });
+  const iceWaveMesh = new THREE.Mesh(new THREE.OctahedronGeometry(4.8, 0), iceWaveMat);
+  iceWaveMesh.scale.set(1.2, 0.55, 2.1);
+  iceWaveMesh.visible = false;
+  root.add(iceWaveMesh);
+
+  // 5. Expanding Sonic Shockwave Ring
+  const shockMat = new THREE.MeshBasicMaterial({
+    color: 0xf472b6,
+    transparent: true,
+    opacity: 0.85,
+  });
+  const shockRing = new THREE.Mesh(new THREE.TorusGeometry(1.0, 0.12, 8, 32), shockMat);
+  shockRing.rotation.x = Math.PI * 0.5;
+  shockRing.visible = false;
+  root.add(shockRing);
+
+  return { root, oilMesh, mineGroup, mineLight, rocketGroup, iceWaveMesh, shockRing };
+}

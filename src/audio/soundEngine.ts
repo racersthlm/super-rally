@@ -1,5 +1,5 @@
 import { SURFACES } from '../config/surfaces';
-import { SurfaceType } from '../types';
+import { PowerUpKind, SurfaceType } from '../types';
 import introMusicUrl from './Intro.mp3';
 
 // Real open-source rally & automotive WAV samples (bundled by Vite)
@@ -762,5 +762,89 @@ export class SoundEngine {
   playUpgrade(): void {
     this.playSample('gearShift', 0.95, 1.12, 0);
     this.playSample('countdownBeep', 0.85, 1.35, 0.08);
+  }
+
+  /** Crisp Mario-Kart Mystery Box Power-Up Pickup Chime! */
+  playPowerUpPickup(): void {
+    this.playSample('countdownBeep', 0.85, 1.25, 0);
+    this.playSample('countdownBeep', 0.9, 1.62, 0.08);
+  }
+
+  /** Tailored real-sample activation SFX for each of the 12 crazy power-ups! */
+  playPowerUpActivate(kind: PowerUpKind): void {
+    switch (kind) {
+      case 'oil_drop':
+      case 'mine':
+        this.playSample('gearShift', 1.0, 0.85, 0);
+        this.playSample('bumpRear', 0.65, 0.9, 0.03);
+        break;
+      case 'antigrav':
+        this.playSample('turboSpool', 0.85, 0.72, 0, { maxDur: 0.55, endRate: 1.55, fadeOut: 0.2 });
+        this.playSample('wind', 0.75, 1.25, 0.05, { maxDur: 0.45, fadeOut: 0.18 });
+        break;
+      case 'rocket':
+        this.duckEngine(0.55, 0.2);
+        this.playSample('backfire', 1.25, 0.92, 0);
+        this.playSample('wind', 0.9, 1.45, 0.03, { maxDur: 0.42, fadeOut: 0.18 });
+        break;
+      case 'nitro_star':
+        this.playSample('countdownGo', 0.95, 1.25, 0);
+        this.playSample('turboFlutter', 0.95, 1.15, 0.06);
+        break;
+      case 'emp_shock':
+        this.duckEngine(0.4, 0.25);
+        this.playSample('explosion', 1.35, 1.35, 0);
+        this.playSample('partDetach', 0.85, 1.45, 0.04);
+        break;
+      case 'shockwave':
+        this.duckEngine(0.45, 0.25);
+        this.playSample('explosion', 1.45, 1.05, 0);
+        break;
+      case 'mega_boost':
+        this.playSample('backfire', 1.15, 1.0, 0);
+        this.playSample('turboSpool', 0.95, 1.0, 0.04, { maxDur: 0.65, endRate: 1.65, fadeOut: 0.22 });
+        break;
+      case 'spring_jump':
+        this.playSample('bumpFront', 0.85, 1.45, 0);
+        this.playSample('wind', 0.8, 1.35, 0.04, { maxDur: 0.45, fadeOut: 0.18 });
+        break;
+      case 'shield':
+        this.playSample('lap', 0.95, 1.22, 0, { maxDur: 0.55, fadeOut: 0.2 });
+        break;
+      case 'ice_freeze':
+        this.playSample('wind', 0.95, 1.75, 0, { maxDur: 0.45, fadeOut: 0.18 });
+        this.playSample('tireSqueal', 0.45, 1.55, 0.02, { maxDur: 0.35, fadeOut: 0.14 });
+        break;
+      case 'swap_warp':
+        this.playSample('turboSpool', 0.9, 0.85, 0, { maxDur: 0.5, endRate: 1.5, fadeOut: 0.18 });
+        this.playSample('countdownBeep', 0.8, 1.45, 0.05);
+        break;
+    }
+  }
+
+  /** Impact / Shield-block SFX when hit by a rival power-up */
+  playPowerUpHit(kind: PowerUpKind, blocked: boolean): void {
+    if (blocked) {
+      this.playSample('partDetach', 0.95, 1.65, 0, { maxDur: 0.35, fadeOut: 0.12 });
+      this.playSample('countdownBeep', 0.75, 1.5, 0.02);
+      return;
+    }
+    this.duckEngine(0.32, 0.32);
+    if (kind === 'rocket' || kind === 'mine' || kind === 'nitro_star') {
+      this.playSample('explosion', 1.65, 0.95, 0);
+      this.playSample('carBump', 0.95, 0.88, 0.02);
+    } else if (kind === 'emp_shock' || kind === 'shockwave') {
+      this.playSample('wallHit', 0.95, 1.22, 0);
+      this.playSample('partDetach', 0.8, 1.3, 0.03);
+    } else if (kind === 'ice_freeze') {
+      this.playSample('tireSqueal', 0.65, 1.45, 0, { maxDur: 0.42, endRate: 0.95, fadeOut: 0.16 });
+    }
+  }
+
+  /** Dramatic anti-gravity cut-out when drifting off-track! */
+  playAntiGravDrop(): void {
+    this.duckEngine(0.5, 0.2);
+    this.playSample('turboSpool', 0.95, 1.45, 0, { maxDur: 0.36, endRate: 0.42, fadeOut: 0.1 });
+    this.playSample('bumpFront', 0.9, 0.78, 0.12);
   }
 }

@@ -35,7 +35,7 @@ export class InputManager {
   };
 
   private readGamepad(index: number): InputState {
-    const empty: InputState = { left: false, right: false, up: false, down: false, handbrake: false, boost: false };
+    const empty: InputState = { left: false, right: false, up: false, down: false, handbrake: false, boost: false, powerUp: false };
     if (typeof navigator === 'undefined' || !navigator.getGamepads) return empty;
     const pads = navigator.getGamepads();
     const gp = pads[index];
@@ -45,22 +45,24 @@ export class InputManager {
     const right = axX > 0.25 || Boolean(gp.buttons[15]?.pressed);
     const up = Boolean(gp.buttons[0]?.pressed) || Boolean(gp.buttons[7]?.pressed) || Boolean(gp.buttons[12]?.pressed);
     const down = Boolean(gp.buttons[1]?.pressed) || Boolean(gp.buttons[6]?.pressed) || Boolean(gp.buttons[13]?.pressed);
-    const handbrake = Boolean(gp.buttons[2]?.pressed) || Boolean(gp.buttons[4]?.pressed);
+    const handbrake = Boolean(gp.buttons[4]?.pressed);
     const boost = Boolean(gp.buttons[3]?.pressed) || Boolean(gp.buttons[5]?.pressed);
-    return { left, right, up, down, handbrake, boost };
+    const powerUp = Boolean(gp.buttons[2]?.pressed);
+    return { left, right, up, down, handbrake, boost, powerUp };
   }
 
   getPlayerInput(slot: 0 | 1, playerCount: PlayerCount): InputState {
     const gp = this.readGamepad(slot);
     if (playerCount === 1 && slot === 0) {
-      // 1P convenience: WASD or Arrows to drive, Space = Handbrake Drift, Shift/F = Turbo Boost!
+      // 1P convenience: WASD/Arrows Drive, Space = Power-Up, C/Ctrl = Drift Handbrake, Shift/F = Turbo Boost!
       return {
         left: this.keys.has('KeyA') || this.keys.has('ArrowLeft') || gp.left,
         right: this.keys.has('KeyD') || this.keys.has('ArrowRight') || gp.right,
         up: this.keys.has('KeyW') || this.keys.has('ArrowUp') || gp.up,
         down: this.keys.has('KeyS') || this.keys.has('ArrowDown') || gp.down,
-        handbrake: this.keys.has('Space') || gp.handbrake,
+        handbrake: this.keys.has('KeyC') || this.keys.has('ControlLeft') || this.keys.has('KeyX') || gp.handbrake,
         boost: this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.keys.has('KeyF') || gp.boost,
+        powerUp: this.keys.has('Space') || gp.powerUp,
       };
     }
 
@@ -70,8 +72,9 @@ export class InputManager {
         right: this.keys.has('KeyD') || gp.right,
         up: this.keys.has('KeyW') || gp.up,
         down: this.keys.has('KeyS') || gp.down,
-        handbrake: this.keys.has('Space') || gp.handbrake,
+        handbrake: this.keys.has('KeyC') || this.keys.has('ControlLeft') || gp.handbrake,
         boost: this.keys.has('ShiftLeft') || this.keys.has('KeyF') || gp.boost,
+        powerUp: this.keys.has('Space') || gp.powerUp,
       };
     }
 
@@ -80,8 +83,9 @@ export class InputManager {
       right: this.keys.has('ArrowRight') || gp.right,
       up: this.keys.has('ArrowUp') || gp.up,
       down: this.keys.has('ArrowDown') || gp.down,
-      handbrake: this.keys.has('Enter') || this.keys.has('Slash') || gp.handbrake,
+      handbrake: this.keys.has('ControlRight') || this.keys.has('Comma') || gp.handbrake,
       boost: this.keys.has('ShiftRight') || this.keys.has('Period') || gp.boost,
+      powerUp: this.keys.has('Enter') || this.keys.has('Slash') || gp.powerUp,
     };
   }
 }

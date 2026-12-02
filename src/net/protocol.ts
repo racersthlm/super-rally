@@ -1,4 +1,4 @@
-import { CarState, SurfaceType } from '../types';
+import { CarState, PowerUpKind, SurfaceType } from '../types';
 
 export const TELEMETRY_PACKET_BYTES = 52;
 
@@ -202,6 +202,11 @@ export type NetControlMessage =
       vx: number;
       vy: number;
       vz: number;
+    }
+  | {
+      type: 'powerup_use';
+      slot: number;
+      kind: PowerUpKind;
     }
   | {
       type: 'return_lobby';

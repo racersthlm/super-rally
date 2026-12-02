@@ -8,9 +8,12 @@ import {
   BRIDGE_PEAK_HEIGHT,
   buildTrack3D,
   createCarDebrisMesh3D,
+  createCarPowerUpAura3D,
   createConeMesh3D,
   createHayBaleMesh3D,
   createHelicopterMesh3D,
+  createPowerUpBoxMesh3D,
+  createPowerUpHazardMesh3D,
   createRallyCarRig,
   createTornadoMesh3D,
   createWrenchMesh3D,
@@ -85,8 +88,11 @@ export class Renderer3D {
   private trackAssets: Track3DAssets | null = null;
 
   private readonly carRigs: RallyCarRig[] = [];
+  private readonly carAuras: Array<ReturnType<typeof createCarPowerUpAura3D>> = [];
   private readonly ghostRig: RallyCarRig;
   private readonly wrenchMeshes: THREE.Group[] = [];
+  private readonly powerUpBoxMeshes: Array<ReturnType<typeof createPowerUpBoxMesh3D>> = [];
+  private readonly powerUpHazardMeshes: Array<ReturnType<typeof createPowerUpHazardMesh3D>> = [];
   private readonly coneMeshes: THREE.Group[] = [];
   private readonly hayMeshes: THREE.Group[] = [];
   private readonly debrisMeshes: Array<ReturnType<typeof createCarDebrisMesh3D>> = [];
@@ -208,12 +214,33 @@ export class Renderer3D {
       this.debrisMeshes.push(dm);
     }
 
-    // Rescue Helicopter meshes
+    // Rescue Helicopter meshes & Per-Car Power-Up Auras (Anti-Grav Hover Disc, Shield Dome, Star Shell, Ice Block)
     for (let i = 0; i < 4; i++) {
       const h = createHelicopterMesh3D();
       h.root.visible = false;
       this.scene.add(h.root);
       this.heliMeshes.push(h);
+
+      const aura = createCarPowerUpAura3D();
+      aura.root.visible = false;
+      this.scene.add(aura.root);
+      this.carAuras.push(aura);
+    }
+
+    // Pooled 3D Spinning Mystery Power-Up Item Boxes
+    for (let i = 0; i < 12; i++) {
+      const box = createPowerUpBoxMesh3D();
+      box.root.visible = false;
+      this.scene.add(box.root);
+      this.powerUpBoxMeshes.push(box);
+    }
+
+    // Pooled 3D World Power-Up Hazards & Projectiles (Oil, Mines, Rockets, Ice Waves, Shockwaves)
+    for (let i = 0; i < 24; i++) {
+      const hz = createPowerUpHazardMesh3D();
+      hz.root.visible = false;
+      this.scene.add(hz.root);
+      this.powerUpHazardMeshes.push(hz);
     }
 
     // Dust Tornado mesh
@@ -581,6 +608,7 @@ export class Renderer3D {
     for (let i = 0; i < this.carRigs.length; i++) {
       this.carRigs[i].root.visible = false;
       this.heliMeshes[i].root.visible = false;
+      this.carAuras[i].root.visible = false;
     }
     const usedRig = [false, false, false, false];
     const carRigPositions: Array<{ x: number; y: number; z: number } | null> = [];
@@ -800,6 +828,44 @@ export class Renderer3D {
       } else {
         heli.root.visible = false;
       }
+
+      // Per-Car 3D Active Power-Up Visuals (Anti-Gravity 3m Hover Disc/Beam, Shield Dome, Rainbow Star, Cryo Ice!)
+      const aura = this.carAuras[i];
+      const pu = car.powerUps;
+      const anyAura =
+        car.crashTimer <= 0 &&
+        (pu.antigravTimer > 0 || pu.shieldTimer > 0 || pu.starTimer > 0 || pu.frozenTimer > 0);
+      aura.root.visible = anyAura;
+      if (anyAura) {
+        aura.root.position.set(pose.x, yPos, pose.y);
+        aura.root.rotation.y = -pose.angle;
+
+        const hovering = pu.antigravTimer > 0;
+        aura.hoverRing.visible = hovering;
+        aura.hoverBeam.visible = hovering;
+        if (hovering) {
+          const pulse = 1 + Math.sin(state.time * 16) * 0.08;
+          aura.hoverRing.scale.set(pulse, pulse, 1);
+          aura.hoverBeam.scale.set(1, Math.max(0.2, (pose.z * 0.9) / 10.5), 1);
+          aura.hoverBeam.position.y = -(pose.z * 0.45);
+        }
+
+        aura.shieldDome.visible = pu.shieldTimer > 0;
+        if (pu.shieldTimer > 0) {
+          const sp = 1 + Math.sin(state.time * 9) * 0.04;
+          aura.shieldDome.scale.set(1.22 * sp, 0.72 * sp, 0.85 * sp);
+        }
+
+        aura.starShell.visible = pu.starTimer > 0;
+        if (pu.starTimer > 0) {
+          const hue = (state.time * 1.9 + i * 0.25) % 1;
+          (aura.starShell.material as THREE.MeshBasicMaterial).color.setHSL(hue, 1.0, 0.6);
+          aura.starShell.rotation.y = state.time * 5.5;
+          aura.starShell.rotation.x = state.time * 3.2;
+        }
+
+        aura.iceShell.visible = pu.frozenTimer > 0;
+      }
     }
     if (playerCount < 2 || state.cars.length < 2 || focusIdx !== 0) {
       this.headlight2.intensity = 0;
@@ -889,6 +955,59 @@ export class Renderer3D {
     }
     for (let i = coneIdx; i < this.coneMeshes.length; i++) this.coneMeshes[i].visible = false;
     for (let i = hayIdx; i < this.hayMeshes.length; i++) this.hayMeshes[i].visible = false;
+
+    // Update 3D Spinning Mystery Power-Up Item Boxes!
+    for (let i = 0; i < this.powerUpBoxMeshes.length; i++) {
+      const m = this.powerUpBoxMeshes[i];
+      const box = state.powerUpBoxes[i];
+      if (!box || !box.active) {
+        m.root.visible = false;
+        continue;
+      }
+      m.root.visible = true;
+      const bh =
+        sampleTerrainHeight(biome, box.x, box.y) + (box.layer === 1 ? BRIDGE_PEAK_HEIGHT * 0.72 : 0);
+      const bob = Math.sin(box.spinPhase * 1.3) * 1.1;
+      m.root.position.set(box.x, bh + 4.4 + bob, box.y);
+      m.outer.rotation.set(box.spinPhase * 0.7, box.spinPhase, box.spinPhase * 0.45);
+      m.core.rotation.set(-box.spinPhase * 1.4, -box.spinPhase * 1.1, 0);
+      m.ring.rotation.z = box.spinPhase * 1.6;
+      const hue = (state.time * 0.55 + i * 0.14) % 1;
+      (m.outer.material as THREE.MeshStandardMaterial).color.setHSL(hue, 0.9, 0.58);
+      (m.outer.material as THREE.MeshStandardMaterial).emissive.setHSL(hue, 0.9, 0.28);
+    }
+
+    // Update 3D Power-Up Hazards & Projectiles (Oil Slicks, Blast Mines, Homing Rockets, Ice Waves, Shockwaves)
+    for (let i = 0; i < this.powerUpHazardMeshes.length; i++) {
+      const m = this.powerUpHazardMeshes[i];
+      const hz = state.powerUpHazards[i];
+      if (!hz) {
+        m.root.visible = false;
+        continue;
+      }
+      m.root.visible = true;
+      const hh =
+        sampleTerrainHeight(biome, hz.x, hz.y) + (hz.layer === 1 ? BRIDGE_PEAK_HEIGHT * 0.72 : 0);
+      m.root.position.set(hz.x, hh + hz.z * 0.9, hz.y);
+      m.root.rotation.y = -hz.angle;
+
+      m.oilMesh.visible = hz.kind === 'oil';
+      m.mineGroup.visible = hz.kind === 'mine';
+      m.rocketGroup.visible = hz.kind === 'rocket';
+      m.iceWaveMesh.visible = hz.kind === 'ice_wave';
+      m.shockRing.visible = hz.kind === 'shockwave';
+
+      if (hz.kind === 'mine') {
+        const blink = Math.sin(state.time * 18) > 0;
+        (m.mineLight.material as THREE.MeshBasicMaterial).color.setHex(blink ? 0xff3b30 : 0x6b0f0a);
+      } else if (hz.kind === 'ice_wave') {
+        m.iceWaveMesh.rotation.y = state.time * 6;
+      } else if (hz.kind === 'shockwave') {
+        m.shockRing.scale.set(hz.radius, hz.radius, 1);
+        const alpha = Math.max(0.05, hz.life / Math.max(0.01, hz.maxLife));
+        (m.shockRing.material as THREE.MeshBasicMaterial).opacity = alpha * 0.88;
+      }
+    }
 
     // Update 3D Flying Detached Car Debris (bumpers, hoods, doors, spoilers tumbling across the hills!)
     let debIdx = 0;

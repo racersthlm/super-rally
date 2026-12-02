@@ -1,5 +1,6 @@
 import { LIVERIES } from './art/spriteAtlas';
 import { SoundEngine } from './audio/soundEngine';
+import { POWERUP_DEFS } from './config/powerups';
 import { SURFACES } from './config/surfaces';
 import { computeAIInput } from './engine/ai';
 import { ParticleSystem } from './engine/particles';
@@ -13,6 +14,12 @@ import {
   updateTrackProps,
   updateWrenches,
 } from './engine/physics';
+import {
+  activateCarPowerUp,
+  spawnPowerUpBoxesForTrack,
+  updatePowerUpBoxes,
+  updatePowerUpHazards,
+} from './engine/powerups';
 import { InputManager } from './input/inputManager';
 import { RemoteCarInterpolator } from './net/interpolator';
 import {
@@ -34,16 +41,19 @@ import {
   CarState,
   CarUpgrades,
   createFreshDamage,
+  createFreshPowerUps,
   createFreshSuspension,
   FIXED_DT,
   GameMode,
   GamePhase,
   GhostSample,
   PlayerCount,
+  PowerUpBox,
   SurfaceType,
   TornadoHazard,
   TOTAL_LAPS,
   TrackPropState,
+  WorldPowerUpHazard,
   WrenchPickup,
 } from './types';
 
@@ -123,6 +133,9 @@ export class RallyGame {
   private track!: BakedTrack;
   private cars: CarState[] = [];
   private wrenches: WrenchPickup[] = [];
+  private powerUpBoxes: PowerUpBox[] = [];
+  private powerUpHazards: WorldPowerUpHazard[] = [];
+  private prevPowerUpBtn: [boolean, boolean] = [false, false];
   private props: TrackPropState[] = [];
   private debris: CarDebrisPiece[] = [];
   private tornado: TornadoHazard = { active: false, x: 0, y: 0, vx: 0, vy: 0, phase: 0, nodeIdx: 0 };
@@ -369,6 +382,7 @@ export class RallyGame {
         },
         damage: createFreshDamage(),
         suspension: createFreshSuspension(),
+        powerUps: createFreshPowerUps(),
 
         aiTargetOffset: (i - 1.5) * 0.25,
         aiOffsetTimer: 1 + i * 0.4,
@@ -444,6 +458,7 @@ export class RallyGame {
       car.aiStuckTimer = 0;
       car.aiPaceMult = car.aiSkill;
       repairCarFull(car);
+      car.powerUps = createFreshPowerUps();
       car.aiMistakeTimer = 0;
       car.aiMistakeKind = 'none';
     });
@@ -491,6 +506,9 @@ export class RallyGame {
         respawnTimer: 0,
         spinPhase: i * 1.6,
       }));
+    this.powerUpBoxes = isTimeTrial ? [] : spawnPowerUpBoxesForTrack(this.track);
+    this.powerUpHazards = [];
+    this.prevPowerUpBtn = [false, false];
 
     this.props = this.track.propSpawns.map((sp) => ({
       homeX: sp.x,
@@ -762,6 +780,7 @@ export class RallyGame {
         upgrades: { tires: 1, suspension: 1, turbo: 1, topSpeed: 1 },
         damage: createFreshDamage(),
         suspension: createFreshSuspension(),
+        powerUps: createFreshPowerUps(),
 
         aiTargetOffset: (idx - 1.5) * 0.24,
         aiOffsetTimer: 1 + idx * 0.4,
@@ -825,6 +844,17 @@ export class RallyGame {
       this.shakeAmount = Math.max(this.shakeAmount, Math.min(5.5, 2.2 + msg.impact / 28));
       this.particles.emitCollisionBurst(target.x, target.y, 0, 0, target.layer, 14);
       this.sound.playBump(msg.impact);
+      return;
+    }
+
+    if (msg.type === 'powerup_use') {
+      const car = this.cars[msg.slot];
+      if (!car || car.playerSlot === 0) return;
+      const ev = createEmptyEvents();
+      activateCarPowerUp(car, this.cars, this.powerUpHazards, this.particles, ev, msg.kind);
+      for (const hit of ev.powerUpHit) {
+        if (hit.isHuman) this.sound.playPowerUpHit(hit.kind, hit.blocked);
+      }
       return;
     }
 
@@ -1047,6 +1077,16 @@ export class RallyGame {
       updateTrackProps(this.props, this.cars, this.particles, dt, events);
       updateCarDebris(this.debris, dt);
       updateWrenches(this.wrenches, this.cars, dt, events);
+      updatePowerUpBoxes(this.powerUpBoxes, this.cars, this.particles, dt, events);
+      for (const car of this.cars) {
+        if (car.powerUps.held) {
+          car.powerUps.aiUseDelay -= dt;
+          if (car.powerUps.aiUseDelay <= 0) {
+            activateCarPowerUp(car, this.cars, this.powerUpHazards, this.particles, events);
+          }
+        }
+      }
+      updatePowerUpHazards(this.powerUpHazards, this.cars, this.track, this.particles, dt, events);
       updateTornado(this.tornado, this.track, this.cars, this.particles, dt, events);
       this.particles.update(dt);
       return;
@@ -1105,11 +1145,28 @@ export class RallyGame {
         const car = this.cars[i];
         if (isOnline) {
           if (car.playerSlot === 0) {
+            const pIn = this.input.getPlayerInput(0, 1);
+            if (!car.finished && pIn.powerUp && !this.prevPowerUpBtn[0] && car.powerUps.held) {
+              const fired = activateCarPowerUp(car, this.cars, this.powerUpHazards, this.particles, events);
+              if (fired) {
+                this.net.sendControl({ type: 'powerup_use', slot: i, kind: fired });
+              }
+            }
+            this.prevPowerUpBtn[0] = pIn.powerUp;
             const ctrl = !car.finished
-              ? this.input.getPlayerInput(0, 1)
+              ? pIn
               : computeAIInput(car, this.cars, this.track, this.wrenches, dt, events, speedScale, this.tornado);
             stepCarPhysics(car, ctrl, this.track, this.particles, dt, this.raceTime, events, false, speedScale, accelScale, this.debris);
           } else if (!car.isHuman && isOnlineHost) {
+            if (car.powerUps.held && !car.finished) {
+              car.powerUps.aiUseDelay -= dt;
+              if (car.powerUps.aiUseDelay <= 0) {
+                const fired = activateCarPowerUp(car, this.cars, this.powerUpHazards, this.particles, events);
+                if (fired) {
+                  this.net.sendControl({ type: 'powerup_use', slot: i, kind: fired });
+                }
+              }
+            }
             const aiIn = computeAIInput(car, this.cars, this.track, this.wrenches, dt, events, speedScale, this.tornado);
             stepCarPhysics(car, aiIn, this.track, this.particles, dt, this.raceTime, events, false, speedScale, accelScale, this.debris);
           } else {
@@ -1117,11 +1174,24 @@ export class RallyGame {
             this.interpolator.applyToCar(car, i, nowPerf, dt, this.track, this.particles);
           }
         } else {
-          const ctrl =
-            car.isHuman && !car.finished
-              ? this.input.getPlayerInput(car.playerSlot as 0 | 1, isTimeTrial ? 1 : this.playerCount)
-              : computeAIInput(car, this.cars, this.track, this.wrenches, dt, events, speedScale, this.tornado);
-          stepCarPhysics(car, ctrl, this.track, this.particles, dt, this.raceTime, events, isTimeTrial, speedScale, accelScale, this.debris);
+          if (car.isHuman && !car.finished && car.playerSlot !== null) {
+            const slotIdx = car.playerSlot as 0 | 1;
+            const pIn = this.input.getPlayerInput(slotIdx, isTimeTrial ? 1 : this.playerCount);
+            if (pIn.powerUp && !this.prevPowerUpBtn[slotIdx] && car.powerUps.held) {
+              activateCarPowerUp(car, this.cars, this.powerUpHazards, this.particles, events);
+            }
+            this.prevPowerUpBtn[slotIdx] = pIn.powerUp;
+            stepCarPhysics(car, pIn, this.track, this.particles, dt, this.raceTime, events, isTimeTrial, speedScale, accelScale, this.debris);
+          } else {
+            if (!isTimeTrial && car.powerUps.held && !car.finished) {
+              car.powerUps.aiUseDelay -= dt;
+              if (car.powerUps.aiUseDelay <= 0) {
+                activateCarPowerUp(car, this.cars, this.powerUpHazards, this.particles, events);
+              }
+            }
+            const aiIn = computeAIInput(car, this.cars, this.track, this.wrenches, dt, events, speedScale, this.tornado);
+            stepCarPhysics(car, aiIn, this.track, this.particles, dt, this.raceTime, events, isTimeTrial, speedScale, accelScale, this.debris);
+          }
         }
       }
 
@@ -1143,6 +1213,8 @@ export class RallyGame {
       updateTrackProps(this.props, this.cars, this.particles, dt, events);
       updateCarDebris(this.debris, dt);
       updateWrenches(this.wrenches, this.cars, dt, events);
+      updatePowerUpBoxes(this.powerUpBoxes, this.cars, this.particles, dt, events);
+      updatePowerUpHazards(this.powerUpHazards, this.cars, this.track, this.particles, dt, events);
       updateTornado(this.tornado, this.track, this.cars, this.particles, dt, events);
       this.particles.update(dt);
 
@@ -1240,6 +1312,37 @@ export class RallyGame {
       }
       for (const oil of events.oilSpin) {
         if (oil.isHuman && isLocalCarId(oil.carId)) this.sound.playOilSpin();
+      }
+      for (const pk of events.powerUpPicked) {
+        if (pk.isHuman && isLocalCarId(pk.carId)) {
+          this.sound.playPowerUpPickup();
+          const def = POWERUP_DEFS[pk.kind];
+          this.lapToast = { text: `${def.icon} ${def.name.toUpperCase()} — PRESS SPACE!`, good: true, timer: 1.9 };
+        }
+      }
+      for (const pu of events.powerUpUsed) {
+        if (pu.isHuman && isLocalCarId(pu.carId)) {
+          this.sound.playPowerUpActivate(pu.kind);
+          const def = POWERUP_DEFS[pu.kind];
+          this.lapToast = { text: `${def.icon} ${def.name.toUpperCase()}!`, good: true, timer: 1.4 };
+        }
+      }
+      for (const ph of events.powerUpHit) {
+        if (ph.isHuman && isLocalCarId(ph.carId)) {
+          this.sound.playPowerUpHit(ph.kind, ph.blocked);
+          if (ph.blocked) {
+            this.lapToast = { text: '🛡️ PLASMA SHIELD BLOCKED HIT!', good: true, timer: 1.8 };
+          } else {
+            const def = POWERUP_DEFS[ph.kind];
+            this.lapToast = { text: `${def.icon} HIT BY ${def.shortName}!`, good: false, timer: 1.8 };
+          }
+        }
+      }
+      for (const ag of events.antigravDrop) {
+        if (ag.isHuman && isLocalCarId(ag.carId)) {
+          this.sound.playAntiGravDrop();
+          this.lapToast = { text: '🛸 OFF-TRACK — ANTI-GRAV LOST!', good: false, timer: 1.9 };
+        }
       }
       for (const lap of events.lapCompleted) {
         const car = this.cars[lap.carId];
@@ -1359,6 +1462,8 @@ export class RallyGame {
       track: this.track,
       cars: this.cars,
       wrenches: this.wrenches,
+      powerUpBoxes: this.powerUpBoxes,
+      powerUpHazards: this.powerUpHazards,
       props: this.props,
       debris: this.debris,
       tornado: this.tornado,
@@ -1626,13 +1731,13 @@ export class RallyGame {
                 this.playerCount === 1
                   ? `
                     <span class="keycap-item"><kbd>WASD</kbd> / <kbd>&#8593;&#8595;&#8592;&#8594;</kbd> Drive</span>
-                    <span class="keycap-item"><kbd>Space</kbd> Drift</span>
+                    <span class="keycap-item"><kbd>Space</kbd> Power-Up</span>
+                    <span class="keycap-item"><kbd>C</kbd> Drift</span>
                     <span class="keycap-item"><kbd>Shift</kbd> Turbo</span>
-                    <span class="keycap-item"><kbd>Z</kbd> / <kbd>Scroll</kbd> Zoom</span>
                   `
                   : `
-                    <span class="keycap-item"><strong>P1</strong> <kbd>WASD</kbd> <kbd>Space</kbd> <kbd>L-Shift</kbd></span>
-                    <span class="keycap-item"><strong>P2</strong> <kbd>&#8593;&#8595;&#8592;&#8594;</kbd> <kbd>Enter</kbd> <kbd>R-Shift</kbd></span>
+                    <span class="keycap-item"><strong>P1</strong> <kbd>WASD</kbd> <kbd>Space</kbd> Item <kbd>C</kbd> Drift <kbd>L-Shift</kbd></span>
+                    <span class="keycap-item"><strong>P2</strong> <kbd>&#8593;&#8595;&#8592;&#8594;</kbd> <kbd>Enter</kbd> Item <kbd>R-Shift</kbd></span>
                   `
               }
             </div>

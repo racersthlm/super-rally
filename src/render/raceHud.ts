@@ -1,3 +1,4 @@
+import { POWERUP_DEFS } from '../config/powerups';
 import { SURFACES } from '../config/surfaces';
 import {
   CameraMode,
@@ -97,6 +98,12 @@ export class RaceHUD {
   private onlineBadgeEl: HTMLElement | null = null;
   private nameplateLayer: HTMLElement | null = null;
   private nameplateEls: HTMLElement[] = [];
+  private powerupCardEl: HTMLElement | null = null;
+  private powerupIconEl: HTMLElement | null = null;
+  private powerupNameEl: HTMLElement | null = null;
+  private powerupDescEl: HTMLElement | null = null;
+  private powerupKeyEl: HTMLElement | null = null;
+  private activeEffectPill: HTMLElement | null = null;
 
   private telemetry: TelemetryRefs[] = [];
   private cachedTrackId = '';
@@ -207,6 +214,19 @@ export class RaceHUD {
           <div class="minimap-card" id="hud-minimap-card">
             <canvas class="minimap-canvas" id="hud-minimap-canvas" width="320" height="200"></canvas>
           </div>
+
+          <div class="hud-powerup-col" style="${isTimeTrial ? 'display:none;' : ''}">
+            <div class="active-effect-pill hidden" id="hud-active-effect"></div>
+            <div class="powerup-slot empty" id="hud-pu-card">
+              <div class="powerup-icon-wrap" id="hud-pu-icon">?</div>
+              <div class="powerup-info">
+                <div class="powerup-name" id="hud-pu-name">NO POWER-UP</div>
+                <div class="powerup-desc" id="hud-pu-desc">Grab a Mystery Box</div>
+              </div>
+              <span class="powerup-keycap" id="hud-pu-key">SPACE</span>
+            </div>
+          </div>
+
           <div class="telemetry-stack">${telemetryHtml}</div>
         </div>
       </div>
@@ -238,6 +258,12 @@ export class RaceHUD {
     this.nameplateEls = [0, 1, 2, 3]
       .map((i) => container.querySelector(`#hud-np-${i}`) as HTMLElement | null)
       .filter((el): el is HTMLElement => el !== null);
+    this.powerupCardEl = container.querySelector('#hud-pu-card');
+    this.powerupIconEl = container.querySelector('#hud-pu-icon');
+    this.powerupNameEl = container.querySelector('#hud-pu-name');
+    this.powerupDescEl = container.querySelector('#hud-pu-desc');
+    this.powerupKeyEl = container.querySelector('#hud-pu-key');
+    this.activeEffectPill = container.querySelector('#hud-active-effect');
 
     this.telemetry = [];
     for (let i = 0; i < count; i++) {
@@ -299,6 +325,12 @@ export class RaceHUD {
     this.onlineBadgeEl = null;
     this.nameplateLayer = null;
     this.nameplateEls = [];
+    this.powerupCardEl = null;
+    this.powerupIconEl = null;
+    this.powerupNameEl = null;
+    this.powerupDescEl = null;
+    this.powerupKeyEl = null;
+    this.activeEffectPill = null;
   }
 
   updateNameplates(plates: ProjectedNameplate[]): void {
@@ -571,6 +603,68 @@ export class RaceHUD {
       } else {
         this.minimapCard.classList.remove('hidden');
         this.drawMiniMap(state);
+      }
+    }
+
+    // 3b. Power-Up Slot (shows ONLY latest held power-up + [SPACE] prompt + active effect timer!)
+    if (this.powerupCardEl && this.powerupIconEl && this.powerupNameEl && this.powerupDescEl && this.powerupKeyEl) {
+      const held = p1.powerUps.held;
+      if (held) {
+        const def = POWERUP_DEFS[held];
+        this.powerupCardEl.className = 'powerup-slot ready';
+        this.powerupCardEl.style.borderColor = def.color;
+        this.powerupCardEl.style.boxShadow = `0 10px 28px ${def.bgGlow}`;
+        this.powerupIconEl.textContent = def.icon;
+        this.powerupNameEl.textContent = def.shortName;
+        this.powerupNameEl.style.color = def.color;
+        this.powerupDescEl.textContent = def.desc;
+        this.powerupKeyEl.style.opacity = '1';
+      } else {
+        this.powerupCardEl.className = 'powerup-slot empty';
+        this.powerupCardEl.style.borderColor = '';
+        this.powerupCardEl.style.boxShadow = '';
+        this.powerupIconEl.textContent = '?';
+        this.powerupNameEl.textContent = 'NO POWER-UP';
+        this.powerupNameEl.style.color = '';
+        this.powerupDescEl.textContent = 'Hit a Mystery Box';
+        this.powerupKeyEl.style.opacity = '0.35';
+      }
+    }
+
+    if (this.activeEffectPill) {
+      const pu = p1.powerUps;
+      let label = '';
+      let color = '#22d3ee';
+      if (pu.antigravTimer > 0) {
+        label = `🛸 ANTI-GRAV HOVER ${pu.antigravTimer.toFixed(1)}s · STAY ON TRACK!`;
+        color = '#22d3ee';
+      } else if (pu.starTimer > 0) {
+        label = `⭐ SUPER STAR ${pu.starTimer.toFixed(1)}s`;
+        color = '#facc15';
+      } else if (pu.megaBoostTimer > 0) {
+        label = `🔥 HYPER JET ${pu.megaBoostTimer.toFixed(1)}s`;
+        color = '#38bdf8';
+      } else if (pu.shieldTimer > 0) {
+        label = `🛡️ PLASMA SHIELD ${pu.shieldTimer.toFixed(1)}s`;
+        color = '#67e8f9';
+      } else if (pu.magnetTimer > 0) {
+        label = `🧲 MAGNET PULL ${pu.magnetTimer.toFixed(1)}s`;
+        color = '#c084fc';
+      } else if (pu.empSlowTimer > 0) {
+        label = `⚡ EMP ZAPPED ${pu.empSlowTimer.toFixed(1)}s`;
+        color = '#fde047';
+      } else if (pu.frozenTimer > 0) {
+        label = `❄️ FROZEN TIRES ${pu.frozenTimer.toFixed(1)}s`;
+        color = '#93c5fd';
+      }
+
+      if (label) {
+        this.activeEffectPill.textContent = label;
+        this.activeEffectPill.style.borderColor = color;
+        this.activeEffectPill.style.color = color;
+        this.activeEffectPill.className = 'active-effect-pill';
+      } else {
+        this.activeEffectPill.className = 'active-effect-pill hidden';
       }
     }
 
