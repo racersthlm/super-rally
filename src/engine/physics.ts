@@ -45,8 +45,20 @@ export interface PhysicsEvents {
   rampLaunch: Array<{ carId: number; isHuman: boolean }>;
   oilSpin: Array<{ carId: number; isHuman: boolean }>;
   powerUpPicked: Array<{ carId: number; kind: PowerUpKind; isHuman: boolean }>;
-  powerUpUsed: Array<{ carId: number; kind: PowerUpKind; isHuman: boolean }>;
-  powerUpHit: Array<{ carId: number; kind: PowerUpKind; blocked: boolean; isHuman: boolean }>;
+  powerUpUsed: Array<{
+    carId: number;
+    kind: PowerUpKind;
+    isHuman: boolean;
+    targetCarId?: number;
+    hitCount?: number;
+  }>;
+  powerUpHit: Array<{
+    carId: number;
+    attackerId: number;
+    kind: PowerUpKind;
+    blocked: boolean;
+    isHuman: boolean;
+  }>;
   antigravDrop: Array<{ carId: number; isHuman: boolean }>;
   screenShake: number;
 }
@@ -1092,6 +1104,10 @@ export function stepCarPhysics(
   if (pu.megaBoostTimer > 0) pu.megaBoostTimer = Math.max(0, pu.megaBoostTimer - dt);
   if (pu.empSlowTimer > 0) pu.empSlowTimer = Math.max(0, pu.empSlowTimer - dt);
   if (pu.frozenTimer > 0) pu.frozenTimer = Math.max(0, pu.frozenTimer - dt);
+  if (pu.statusTimer > 0) {
+    pu.statusTimer = Math.max(0, pu.statusTimer - dt);
+    if (pu.statusTimer <= 0) pu.statusBadge = '';
+  }
   if (pu.magnetTimer > 0) {
     pu.magnetTimer = Math.max(0, pu.magnetTimer - dt);
     if (pu.magnetTimer <= 0) pu.magnetTargetId = -1;
@@ -1316,7 +1332,13 @@ export function stepCarPhysics(
     if (speed > 45) {
       if (pu.shieldTimer > 0) {
         pu.shieldTimer = 0;
-        events.powerUpHit.push({ carId: car.id, kind: 'shield', blocked: true, isHuman: car.isHuman && !car.isRemoteHuman });
+        events.powerUpHit.push({
+          carId: car.id,
+          attackerId: -1,
+          kind: 'oil_drop',
+          blocked: true,
+          isHuman: car.isHuman && !car.isRemoteHuman,
+        });
       } else {
         car.spinTimer = 0.58;
         car.angularVel = (Math.random() < 0.5 ? 1 : -1) * 11.5;
@@ -1857,6 +1879,7 @@ export function resolveCarCollisions(
         const starMidX = (a.x + b.x) * 0.5;
         const starMidY = (a.y + b.y) * 0.5;
         if (a.powerUps.starTimer > 0 && b.powerUps.starTimer <= 0) {
+          const freshHit = b.spinTimer < 0.55;
           b.vx += nx * 165;
           b.vy += ny * 165;
           b.vz = Math.max(b.vz, 92);
@@ -1864,9 +1887,18 @@ export function resolveCarCollisions(
           b.spinTimer = Math.max(b.spinTimer, 0.95);
           b.angularVel = (Math.random() < 0.5 ? 1 : -1) * 11;
           particles.emitExplosion(starMidX, starMidY, a.layer);
-          events.powerUpHit.push({ carId: b.id, kind: 'nitro_star', blocked: false, isHuman: b.isHuman && !b.isRemoteHuman });
+          if (freshHit) {
+            events.powerUpHit.push({
+              carId: b.id,
+              attackerId: a.id,
+              kind: 'nitro_star',
+              blocked: false,
+              isHuman: b.isHuman && !b.isRemoteHuman,
+            });
+          }
           continue;
         } else if (b.powerUps.starTimer > 0 && a.powerUps.starTimer <= 0) {
+          const freshHit = a.spinTimer < 0.55;
           a.vx -= nx * 165;
           a.vy -= ny * 165;
           a.vz = Math.max(a.vz, 92);
@@ -1874,7 +1906,15 @@ export function resolveCarCollisions(
           a.spinTimer = Math.max(a.spinTimer, 0.95);
           a.angularVel = (Math.random() < 0.5 ? 1 : -1) * 11;
           particles.emitExplosion(starMidX, starMidY, b.layer);
-          events.powerUpHit.push({ carId: a.id, kind: 'nitro_star', blocked: false, isHuman: a.isHuman && !a.isRemoteHuman });
+          if (freshHit) {
+            events.powerUpHit.push({
+              carId: a.id,
+              attackerId: b.id,
+              kind: 'nitro_star',
+              blocked: false,
+              isHuman: a.isHuman && !a.isRemoteHuman,
+            });
+          }
           continue;
         }
 

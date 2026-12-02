@@ -1,6 +1,12 @@
 import { SURFACES } from '../config/surfaces';
 import { PowerUpKind, SurfaceType } from '../types';
 import introMusicUrl from './Intro.mp3';
+import {
+  ANNOUNCER_PRIORITY,
+  ANNOUNCER_TEXT,
+  ANNOUNCER_URLS,
+  AnnouncerCue,
+} from './voices';
 
 // Real open-source rally & automotive WAV samples (bundled by Vite)
 import engine1000Url from './sfx/engine_1000.wav';
@@ -126,11 +132,25 @@ export class SoundEngine {
   private engineMasterGain: GainNode | null = null;
   private surfaceBus: GainNode | null = null;
   private sfxBus: GainNode | null = null;
+  private voiceBus: GainNode | null = null;
 
   // Eagerly fetched raw WAV bytes + decoded AudioBuffers
   private rawPromises = new Map<SampleKey, Promise<ArrayBuffer | null>>();
   private buffers = new Map<SampleKey, AudioBuffer>();
+  private rawVoicePromises = new Map<AnnouncerCue, Promise<ArrayBuffer | null>>();
+  private voiceBuffers = new Map<AnnouncerCue, AudioBuffer>();
   private decodeStarted = false;
+
+  // Smart broadcast announcer priority queue & anti-overlap state
+  private activeVoice: {
+    cue: AnnouncerCue;
+    priority: number;
+    src: AudioBufferSourceNode;
+    gain: GainNode;
+    endsAtMs: number;
+  } | null = null;
+  private queuedVoice: { cue: AnnouncerCue; priority: number; queuedAtMs: number } | null = null;
+  private lastCuePlayedMs = new Map<AnnouncerCue, number>();
 
   // Continuous multi-RPM engine layers & surface/wind/turbo loops
   private engineBands: EngineBandNode[] = [];
@@ -167,6 +187,13 @@ export class SoundEngine {
         .then((res) => (res.ok ? res.arrayBuffer() : null))
         .catch(() => null);
       this.rawPromises.set(key, p);
+    }
+    for (const cue of Object.keys(ANNOUNCER_URLS) as AnnouncerCue[]) {
+      if (this.rawVoicePromises.has(cue)) continue;
+      const p = fetch(ANNOUNCER_URLS[cue])
+        .then((res) => (res.ok ? res.arrayBuffer() : null))
+        .catch(() => null);
+      this.rawVoicePromises.set(cue, p);
     }
   }
 
@@ -265,6 +292,18 @@ export class SoundEngine {
       sfxBus.gain.value = 1.2;
       sfxBus.connect(limiter);
 
+      // Broadcast Sports Announcer Voice bus: crisp presence boost so commentary cuts cleanly over the engine!
+      const voicePresence = ctx.createBiquadFilter();
+      voicePresence.type = 'peaking';
+      voicePresence.frequency.value = 2800;
+      voicePresence.Q.value = 0.9;
+      voicePresence.gain.value = 3.2;
+
+      const voiceBus = ctx.createGain();
+      voiceBus.gain.value = 1.38;
+      voiceBus.connect(voicePresence);
+      voicePresence.connect(limiter);
+
       limiter.connect(master);
       master.connect(ctx.destination);
 
@@ -274,6 +313,7 @@ export class SoundEngine {
       this.engineMasterGain = engineMasterGain;
       this.surfaceBus = surfaceBus;
       this.sfxBus = sfxBus;
+      this.voiceBus = voiceBus;
 
       this.unlocked = true;
       this.startDecodingSamples(ctx);
@@ -329,6 +369,21 @@ export class SoundEngine {
           }
         } catch {
           // Ignore decode failure for individual sample
+        }
+      });
+    }
+
+    // Decode all 25 sports commentator voice clips in parallel
+    for (const cue of Object.keys(ANNOUNCER_URLS) as AnnouncerCue[]) {
+      const rawP = this.rawVoicePromises.get(cue);
+      if (!rawP) continue;
+      void rawP.then(async (raw) => {
+        if (!raw || !this.ctx) return;
+        try {
+          const decoded = await ctx.decodeAudioData(raw.slice(0));
+          this.voiceBuffers.set(cue, decoded);
+        } catch {
+          // Ignore individual voice decode errors
         }
       });
     }
@@ -846,5 +901,126 @@ export class SoundEngine {
     this.duckEngine(0.5, 0.2);
     this.playSample('turboSpool', 0.95, 1.45, 0, { maxDur: 0.36, endRate: 0.42, fadeOut: 0.1 });
     this.playSample('bumpFront', 0.9, 0.78, 0.12);
+  }
+
+  /** Tactile hit-marker confirmation chime when YOUR power-up hits (or is blocked by) a rival! */
+  playHitConfirm(kind: PowerUpKind, blocked: boolean): void {
+    if (blocked) {
+      this.playSample('partDetach', 0.6, 1.85, 0, { maxDur: 0.2, fadeOut: 0.08 });
+      return;
+    }
+    this.playSample('countdownBeep', 0.92, 1.55, 0);
+    this.playSample('countdownBeep', 0.98, 1.92, 0.075);
+    if (kind === 'rocket' || kind === 'mine' || kind === 'nitro_star') {
+      this.playSample('explosion', 0.72, 1.12, 0.04, { maxDur: 0.45, fadeOut: 0.16 });
+    }
+  }
+
+  /** Play an energetic British motorsport sports commentator callout with smart priority & zero overlap! */
+  playAnnouncer(cue: AnnouncerCue): void {
+    if (this.muted) return;
+    const nowMs = performance.now();
+    const lastMs = this.lastCuePlayedMs.get(cue) ?? 0;
+    if (nowMs - lastMs < 1100) return;
+
+    const prio = ANNOUNCER_PRIORITY[cue] ?? 2;
+
+    if (this.activeVoice && nowMs < this.activeVoice.endsAtMs) {
+      if (prio > this.activeVoice.priority) {
+        // Preempt lower-priority callout cleanly (e.g., "Power up!" -> instant "Anti-gravity!" or "Direct hit!")
+        this.fadeOutActiveVoice();
+        this.queuedVoice = null;
+      } else {
+        // Queue at most one fresh follow-up callout so back-to-back action flows naturally
+        if (!this.queuedVoice || prio >= this.queuedVoice.priority) {
+          this.queuedVoice = { cue, priority: prio, queuedAtMs: nowMs };
+        }
+        return;
+      }
+    }
+
+    this.startAnnouncerClip(cue, prio);
+  }
+
+  private fadeOutActiveVoice(): void {
+    if (!this.activeVoice || !this.ctx) return;
+    const { src, gain } = this.activeVoice;
+    const now = this.ctx.currentTime;
+    try {
+      gain.gain.cancelScheduledValues(now);
+      gain.gain.setTargetAtTime(0.0001, now, 0.012);
+      src.stop(now + 0.055);
+    } catch {
+      // already stopped
+    }
+    this.activeVoice = null;
+  }
+
+  private startAnnouncerClip(cue: AnnouncerCue, priority: number): void {
+    this.lastCuePlayedMs.set(cue, performance.now());
+
+    if (!this.ctx || !this.voiceBus) {
+      this.speakFallback(cue);
+      return;
+    }
+    const buf = this.voiceBuffers.get(cue);
+    if (!buf) {
+      this.speakFallback(cue);
+      return;
+    }
+
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    // Tiny energetic pitch variance (+1%..+4%) so repeated callouts feel alive!
+    const rate = 1.01 + Math.random() * 0.03;
+    src.playbackRate.setValueAtTime(rate, now);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(1.0, now);
+    src.connect(gain);
+    gain.connect(this.voiceBus);
+
+    // Gently duck engine bed while commentator speaks so every word is crystal clear
+    const durSec = buf.duration / rate;
+    if (this.engineBus) {
+      this.engineBus.gain.cancelScheduledValues(now);
+      this.engineBus.gain.setTargetAtTime(0.62, now, 0.025);
+      this.engineBus.gain.setTargetAtTime(1.0, now + Math.max(0.18, durSec - 0.12), 0.16);
+    }
+
+    const endsAtMs = performance.now() + durSec * 1000;
+    const entry = { cue, priority, src, gain, endsAtMs };
+    this.activeVoice = entry;
+
+    src.onended = () => {
+      if (this.activeVoice === entry) {
+        this.activeVoice = null;
+      }
+      if (this.queuedVoice && !this.muted) {
+        const next = this.queuedVoice;
+        this.queuedVoice = null;
+        if (performance.now() - next.queuedAtMs < 1400) {
+          this.startAnnouncerClip(next.cue, next.priority);
+        }
+      }
+    };
+
+    src.start(now);
+  }
+
+  private speakFallback(cue: AnnouncerCue): void {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    try {
+      const utter = new SpeechSynthesisUtterance(ANNOUNCER_TEXT[cue]);
+      utter.rate = 1.18;
+      utter.pitch = 1.05;
+      utter.volume = 0.85;
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.speak(utter);
+    } catch {
+      // ignore speech synthesis fallback failures
+    }
   }
 }

@@ -65,6 +65,8 @@ export interface ProjectedNameplate {
   isRemote: boolean;
   screenX: number; // CSS viewport px
   screenY: number; // CSS viewport px
+  statusBadge?: string;
+  statusColor?: string;
 }
 
 const MAX_3D_PARTICLES = 420;
@@ -1403,28 +1405,31 @@ export class Renderer3D {
       this.renderer.setScissor(0, 0, width, playPxH);
       this.renderer.render(this.scene, this.cam1);
 
-      // Project crisp floating 3D driver nameplates above friends & rivals in Online mode!
-      if (state.mode === 'online') {
-        this.cam1.updateMatrixWorld();
-        for (let i = 0; i < state.cars.length; i++) {
-          if (i === focusIdx) continue;
-          const car = state.cars[i];
-          const pos = carRigPositions[i];
-          if (!car || !pos || car.crashTimer > 0) continue;
-          this.projVec.set(pos.x, pos.y + 8.5, pos.z).project(this.cam1);
-          if (this.projVec.z > 1 || this.projVec.z < -1) continue;
-          const sx = (this.projVec.x * 0.5 + 0.5) * width;
-          const sy = (-this.projVec.y * 0.5 + 0.5) * playPxH + hudPx;
-          if (sx < -60 || sx > width + 60 || sy < 24 || sy > height - 24) continue;
-          this.projectedNameplates.push({
-            carId: car.id,
-            name: car.name,
-            color: car.primaryColor,
-            isRemote: Boolean(car.isRemoteHuman),
-            screenX: sx,
-            screenY: sy,
-          });
-        }
+      // Project floating 3D driver nameplates (always in Online mode; on combat hit/status in Offline modes!)
+      const isOnlineMode = state.mode === 'online';
+      this.cam1.updateMatrixWorld();
+      for (let i = 0; i < state.cars.length; i++) {
+        if (i === focusIdx) continue;
+        const car = state.cars[i];
+        const pos = carRigPositions[i];
+        if (!car || !pos || car.crashTimer > 0) continue;
+        const hasStatus = car.powerUps.statusTimer > 0 && car.powerUps.statusBadge.length > 0;
+        if (!isOnlineMode && !hasStatus) continue;
+        this.projVec.set(pos.x, pos.y + 8.8, pos.z).project(this.cam1);
+        if (this.projVec.z > 1 || this.projVec.z < -1) continue;
+        const sx = (this.projVec.x * 0.5 + 0.5) * width;
+        const sy = (-this.projVec.y * 0.5 + 0.5) * playPxH + hudPx;
+        if (sx < -60 || sx > width + 60 || sy < 24 || sy > height - 24) continue;
+        this.projectedNameplates.push({
+          carId: car.id,
+          name: car.name,
+          color: car.primaryColor,
+          isRemote: Boolean(car.isRemoteHuman),
+          screenX: sx,
+          screenY: sy,
+          statusBadge: hasStatus ? car.powerUps.statusBadge : undefined,
+          statusColor: hasStatus ? car.powerUps.statusColor : undefined,
+        });
       }
     }
 

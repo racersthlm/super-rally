@@ -4,6 +4,7 @@ import { ParticleSystem } from '../engine/particles';
 import { ProjectedHonk } from '../render3d/renderer3d';
 import {
   BakedTrack,
+  BroadcastFeedItem,
   CameraMode,
   CarDebrisPiece,
   CarState,
@@ -14,6 +15,7 @@ import {
   PowerUpBox,
   SCREEN_HEIGHT,
   SCREEN_WIDTH,
+  SportsCalloutBanner,
   TornadoHazard,
   TOTAL_LAPS,
   TrackPropState,
@@ -44,6 +46,8 @@ export interface RenderContextState {
   savedBestLap: number | null;
   lastLapDelta: number | null;
   lapToast: { text: string; good: boolean; timer: number } | null;
+  sportsBanner?: SportsCalloutBanner | null;
+  broadcastFeed?: BroadcastFeedItem[];
   /** Sub-frame interpolation alpha in [0, 1] between previous and current fixed physics tick */
   interpAlpha: number;
   /** Index into cars[] for camera/HUD focus (0 in offline, local seat index in online multiplayer) */

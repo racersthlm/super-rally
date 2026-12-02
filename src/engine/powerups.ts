@@ -14,32 +14,92 @@ let nextHazardId = 1;
 /** Target hover height for Anti-Gravity (~3 meters above a 3.6-unit car!) */
 export const ANTIGRAV_HOVER_Z = 11.5;
 
-/** Spawn 7-8 Mario-Kart style spinning Mystery Power-Up Boxes evenly around the track */
-export function spawnPowerUpBoxesForTrack(track: BakedTrack): PowerUpBox[] {
+/** Pick a genuinely random, well-spaced spot on the track away from start gantry, other boxes, and cars */
+function pickRandomTrackSpot(
+  track: BakedTrack,
+  boxes: PowerUpBox[],
+  cars: CarState[],
+  ignoreBox?: PowerUpBox,
+): { x: number; y: number; layer: 0 | 1 } {
   const nodes = track.nodes;
   const n = nodes.length;
+  for (let attempt = 0; attempt < 28; attempt++) {
+    const idx = 16 + Math.floor(Math.random() * Math.max(1, n - 32));
+    const nd = nodes[idx % n];
+    const latFrac = (Math.random() * 2 - 1) * 0.56;
+    const x = nd.x + nd.nx * latFrac * nd.halfWidth;
+    const y = nd.y + nd.ny * latFrac * nd.halfWidth;
+
+    let tooClose = false;
+    for (const other of boxes) {
+      if (other === ignoreBox || !other.active) continue;
+      if (Math.hypot(other.x - x, other.y - y) < 72) {
+        tooClose = true;
+        break;
+      }
+    }
+    if (tooClose) continue;
+
+    for (const c of cars) {
+      if (Math.hypot(c.x - x, c.y - y) < 55) {
+        tooClose = true;
+        break;
+      }
+    }
+    if (tooClose) continue;
+
+    return { x, y, layer: nd.bridge ? 1 : 0 };
+  }
+
+  // Fallback random spot if track is crowded
+  const idx = 16 + Math.floor(Math.random() * Math.max(1, n - 32));
+  const nd = nodes[idx % n];
+  const latFrac = (Math.random() * 2 - 1) * 0.5;
+  return {
+    x: nd.x + nd.nx * latFrac * nd.halfWidth,
+    y: nd.y + nd.ny * latFrac * nd.halfWidth,
+    layer: nd.bridge ? 1 : 0,
+  };
+}
+
+/** Spawn 8 Mario-Kart style spinning Mystery Power-Up Boxes at genuinely random track locations */
+export function spawnPowerUpBoxesForTrack(track: BakedTrack): PowerUpBox[] {
+  const n = track.nodes.length;
   if (n < 20) return [];
 
   const boxes: PowerUpBox[] = [];
-  // 4 scenic item-box zones around the lap, each with 2 side-by-side boxes so rivals can fight for them!
-  const fracSpots = [0.14, 0.38, 0.63, 0.86];
-  for (let z = 0; z < fracSpots.length; z++) {
-    const idx = Math.floor(fracSpots[z] * n) % n;
-    const nd = nodes[idx];
-    const sideOffsets = [-0.34, 0.34];
-    for (let s = 0; s < sideOffsets.length; s++) {
-      const off = sideOffsets[s] * nd.halfWidth;
-      boxes.push({
-        x: nd.x + nd.nx * off,
-        y: nd.y + nd.ny * off,
-        layer: nd.bridge ? 1 : 0,
-        active: true,
-        respawnTimer: 0,
-        spinPhase: z * 1.4 + s * 2.1,
-      });
-    }
+  const count = 8;
+  for (let i = 0; i < count; i++) {
+    const spot = pickRandomTrackSpot(track, boxes, []);
+    boxes.push({
+      x: spot.x,
+      y: spot.y,
+      layer: spot.layer,
+      active: true,
+      respawnTimer: 0,
+      spinPhase: Math.random() * Math.PI * 2,
+    });
   }
   return boxes;
+}
+
+/** Relocate boxes to brand-new random locations when a new lap begins (skipping any box right in front of a car!) */
+export function randomizePowerUpBoxesForNewLap(
+  boxes: PowerUpBox[],
+  track: BakedTrack,
+  cars: CarState[],
+): void {
+  for (const b of boxes) {
+    // Don't yank a box away if a car is literally about to grab it!
+    const nearCar = cars.some((c) => Math.hypot(c.x - b.x, c.y - b.y) < 75);
+    if (nearCar) continue;
+    const spot = pickRandomTrackSpot(track, boxes, cars, b);
+    b.x = spot.x;
+    b.y = spot.y;
+    b.layer = spot.layer;
+    b.active = true;
+    b.respawnTimer = 0;
+  }
 }
 
 function getCarRank(car: CarState, cars: CarState[]): number {
@@ -52,10 +112,11 @@ function getCarRank(car: CarState, cars: CarState[]): number {
   return rank;
 }
 
-/** Update spinning mystery boxes — ONLY the latest picked-up power-up is kept! */
+/** Update spinning mystery boxes — ONLY the latest picked-up power-up is kept, and boxes respawn at NEW random locations! */
 export function updatePowerUpBoxes(
   boxes: PowerUpBox[],
   cars: CarState[],
+  track: BakedTrack,
   particles: ParticleSystem,
   dt: number,
   events: PhysicsEvents,
@@ -66,6 +127,10 @@ export function updatePowerUpBoxes(
     if (!b.active) {
       b.respawnTimer -= dt;
       if (b.respawnTimer <= 0) {
+        const spot = pickRandomTrackSpot(track, boxes, cars, b);
+        b.x = spot.x;
+        b.y = spot.y;
+        b.layer = spot.layer;
         b.active = true;
       }
       continue;
@@ -144,6 +209,8 @@ export function tryAbsorbWithShield(
   car: CarState,
   particles: ParticleSystem,
   events: PhysicsEvents,
+  attackerId = -1,
+  incomingKind: PowerUpKind = 'shield',
 ): boolean {
   if (car.powerUps.starTimer > 0) return true;
   if (car.powerUps.shieldTimer > 0) {
@@ -164,7 +231,8 @@ export function tryAbsorbWithShield(
     }
     events.powerUpHit.push({
       carId: car.id,
-      kind: 'shield',
+      attackerId,
+      kind: incomingKind,
       blocked: true,
       isHuman: car.isHuman && !car.isRemoteHuman,
     });
@@ -193,6 +261,8 @@ export function activateCarPowerUp(
   const cosA = Math.cos(car.angle);
   const sinA = Math.sin(car.angle);
   const isLocalHuman = car.isHuman && !car.isRemoteHuman;
+  let targetCarId: number | undefined;
+  let empHitCount: number | undefined;
 
   switch (kind) {
     case 'oil_drop': {
@@ -251,6 +321,7 @@ export function activateCarPowerUp(
 
     case 'rocket': {
       const target = findRivalAhead(car, cars);
+      targetCarId = target ? target.id : -1;
       const launchSpd = Math.max(290, Math.hypot(car.vx, car.vy) + 120);
       hazards.push({
         id: nextHazardId++,
@@ -321,16 +392,18 @@ export function activateCarPowerUp(
     }
 
     case 'emp_shock': {
+      let zapped = 0;
       for (const other of cars) {
         if (other.id === car.id) continue;
         if (other.crashTimer > 0 || other.respawnTimer > 0) continue;
-        if (tryAbsorbWithShield(other, particles, events)) continue;
+        if (tryAbsorbWithShield(other, particles, events, car.id, 'emp_shock')) continue;
 
         other.powerUps.empSlowTimer = 4.2;
         other.vx *= 0.62;
         other.vy *= 0.62;
         other.angularVel += (Math.random() < 0.5 ? 1 : -1) * 4.2;
         other.spinTimer = Math.max(other.spinTimer, 0.45);
+        zapped++;
         for (let k = 0; k < 16; k++) {
           const a = (k / 16) * Math.PI * 2;
           particles.spawn(
@@ -346,11 +419,13 @@ export function activateCarPowerUp(
         }
         events.powerUpHit.push({
           carId: other.id,
+          attackerId: car.id,
           kind: 'emp_shock',
           blocked: false,
           isHuman: other.isHuman && !other.isRemoteHuman,
         });
       }
+      empHitCount = zapped;
       events.screenShake = Math.max(events.screenShake, 4.2);
       break;
     }
@@ -373,6 +448,7 @@ export function activateCarPowerUp(
         maxLife: 0.48,
         armTimer: 0,
         targetCarId: -1,
+        hitCarIds: [],
       });
       events.screenShake = Math.max(events.screenShake, isLocalHuman ? 4.8 : 2.0);
       break;
@@ -443,6 +519,7 @@ export function activateCarPowerUp(
 
     case 'swap_warp': {
       const target = findRivalAhead(car, cars);
+      targetCarId = target ? target.id : -1;
       car.powerUps.magnetTimer = 2.6;
       car.powerUps.magnetTargetId = target ? target.id : -1;
       car.vx += cosA * 72;
@@ -455,6 +532,8 @@ export function activateCarPowerUp(
     carId: car.id,
     kind,
     isHuman: isLocalHuman,
+    targetCarId,
+    hitCount: empHitCount,
   });
 
   return kind;
@@ -542,13 +621,16 @@ export function updatePowerUpHazards(
       }
 
       // Blast nearby rivals outward!
+      if (!h.hitCarIds) h.hitCarIds = [];
       for (const car of cars) {
         if (car.id === h.ownerId || car.crashTimer > 0 || car.respawnTimer > 0) continue;
+        if (h.hitCarIds.includes(car.id)) continue;
         const dx = car.x - h.x;
         const dy = car.y - h.y;
         const d = Math.hypot(dx, dy);
         if (d > 0.1 && d <= h.radius && Math.abs(d - h.radius) < 16) {
-          if (tryAbsorbWithShield(car, particles, events)) continue;
+          h.hitCarIds.push(car.id);
+          if (tryAbsorbWithShield(car, particles, events, h.ownerId, 'shockwave')) continue;
           const nx = dx / d;
           const ny = dy / d;
           car.vx += nx * 135;
@@ -559,6 +641,7 @@ export function updatePowerUpHazards(
           particles.emitCollisionBurst(car.x, car.y, nx, ny, car.layer, 12);
           events.powerUpHit.push({
             carId: car.id,
+            attackerId: h.ownerId,
             kind: 'shockwave',
             blocked: false,
             isHuman: car.isHuman && !car.isRemoteHuman,
@@ -669,7 +752,7 @@ export function updatePowerUpHazards(
 
       if (h.kind === 'oil') {
         if (car.spinTimer > 0.25) continue;
-        if (tryAbsorbWithShield(car, particles, events)) {
+        if (tryAbsorbWithShield(car, particles, events, h.ownerId, 'oil_drop')) {
           hazards.splice(i, 1);
           break;
         }
@@ -678,14 +761,21 @@ export function updatePowerUpHazards(
         car.vx *= 0.82;
         car.vy *= 0.82;
         events.oilSpin.push({ carId: car.id, isHuman: isLocalHuman });
-        events.powerUpHit.push({ carId: car.id, kind: 'oil_drop', blocked: false, isHuman: isLocalHuman });
+        events.powerUpHit.push({
+          carId: car.id,
+          attackerId: h.ownerId,
+          kind: 'oil_drop',
+          blocked: false,
+          isHuman: isLocalHuman,
+        });
         hazards.splice(i, 1);
         break;
       }
 
       if (h.kind === 'mine' || h.kind === 'rocket') {
         particles.emitExplosion(h.x, h.y, h.layer);
-        if (!tryAbsorbWithShield(car, particles, events)) {
+        const hitKind: PowerUpKind = h.kind === 'mine' ? 'mine' : 'rocket';
+        if (!tryAbsorbWithShield(car, particles, events, h.ownerId, hitKind)) {
           car.vx *= 0.35;
           car.vy *= 0.35;
           car.vz = 105;
@@ -701,7 +791,8 @@ export function updatePowerUpHazards(
           }
           events.powerUpHit.push({
             carId: car.id,
-            kind: h.kind === 'mine' ? 'mine' : 'rocket',
+            attackerId: h.ownerId,
+            kind: hitKind,
             blocked: false,
             isHuman: isLocalHuman,
           });
@@ -711,7 +802,7 @@ export function updatePowerUpHazards(
       }
 
       if (h.kind === 'ice_wave') {
-        if (!tryAbsorbWithShield(car, particles, events)) {
+        if (!tryAbsorbWithShield(car, particles, events, h.ownerId, 'ice_freeze')) {
           car.powerUps.frozenTimer = 4.5;
           car.angularVel += (Math.random() < 0.5 ? 1 : -1) * 5.2;
           for (let k = 0; k < 14; k++) {
@@ -720,6 +811,7 @@ export function updatePowerUpHazards(
           }
           events.powerUpHit.push({
             carId: car.id,
+            attackerId: h.ownerId,
             kind: 'ice_freeze',
             blocked: false,
             isHuman: isLocalHuman,

@@ -380,6 +380,7 @@ export interface WorldPowerUpHazard {
   maxLife: number;
   armTimer: number;
   targetCarId: number;
+  hitCarIds?: number[];
 }
 
 export interface CarPowerUpState {
@@ -393,6 +394,10 @@ export interface CarPowerUpState {
   magnetTimer: number;
   magnetTargetId: number;
   aiUseDelay: number;
+  /** Floating 3D combat callout badge shown above this car when hit / deploying! */
+  statusBadge: string;
+  statusColor: string;
+  statusTimer: number;
 }
 
 export function createFreshPowerUps(): CarPowerUpState {
@@ -407,7 +412,32 @@ export function createFreshPowerUps(): CarPowerUpState {
     magnetTimer: 0,
     magnetTargetId: -1,
     aiUseDelay: 0,
+    statusBadge: '',
+    statusColor: '#ffffff',
+    statusTimer: 0,
   };
+}
+
+export interface BroadcastFeedItem {
+  id: number;
+  icon: string;
+  text: string;
+  accentColor: string;
+  tone: 'hit' | 'danger' | 'deploy' | 'shield' | 'info';
+  timer: number;
+  maxTimer: number;
+}
+
+export interface SportsCalloutBanner {
+  id: number;
+  eyebrow: string;
+  headline: string;
+  subline: string;
+  icon: string;
+  accentColor: string;
+  tone: 'hit' | 'danger' | 'deploy' | 'shield' | 'hype';
+  timer: number;
+  maxTimer: number;
 }
 
 export interface InputState {

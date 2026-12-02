@@ -1,11 +1,18 @@
 import { LIVERIES } from './art/spriteAtlas';
 import { SoundEngine } from './audio/soundEngine';
+import {
+  AnnouncerCue,
+  CarColorKey,
+  LIVERY_COLOR_KEYS,
+  LIVERY_COLOR_LABELS,
+} from './audio/voices';
 import { POWERUP_DEFS } from './config/powerups';
 import { SURFACES } from './config/surfaces';
 import { computeAIInput } from './engine/ai';
 import { ParticleSystem } from './engine/particles';
 import {
   createEmptyEvents,
+  PhysicsEvents,
   repairCarFull,
   resolveCarCollisions,
   stepCarPhysics,
@@ -16,6 +23,7 @@ import {
 } from './engine/physics';
 import {
   activateCarPowerUp,
+  randomizePowerUpBoxesForNewLap,
   spawnPowerUpBoxesForTrack,
   updatePowerUpBoxes,
   updatePowerUpHazards,
@@ -36,6 +44,7 @@ import { bakeTrack } from './tracks/trackBaker';
 import { TRACKS } from './tracks/trackDefinitions';
 import {
   BakedTrack,
+  BroadcastFeedItem,
   CameraMode,
   CarDebrisPiece,
   CarState,
@@ -49,6 +58,7 @@ import {
   GhostSample,
   PlayerCount,
   PowerUpBox,
+  SportsCalloutBanner,
   SurfaceType,
   TornadoHazard,
   TOTAL_LAPS,
@@ -120,6 +130,12 @@ export class RallyGame {
   private currentLapGhost: GhostSample[] = [];
   private lastLapDelta: number | null = null;
   private lapToast: { text: string; good: boolean; timer: number } | null = null;
+  private sportsBanner: SportsCalloutBanner | null = null;
+  private broadcastFeed: BroadcastFeedItem[] = [];
+  private nextBroadcastId = 1;
+  private currentLeaderId = -1;
+  private lastLeadChangeAt = -10;
+  private raceFastestLap: number | null = null;
 
   private phase: GamePhase = 'title';
   private droneShowcase = false;
@@ -475,6 +491,11 @@ export class RallyGame {
     this.currentLapGhost = [];
     this.lastLapDelta = null;
     this.lapToast = null;
+    this.sportsBanner = null;
+    this.broadcastFeed = [];
+    this.currentLeaderId = -1;
+    this.lastLeadChangeAt = -10;
+    this.raceFastestLap = null;
 
     if (attractMode) {
       this.cars = this.createFreshCars(true, false);
@@ -852,9 +873,7 @@ export class RallyGame {
       if (!car || car.playerSlot === 0) return;
       const ev = createEmptyEvents();
       activateCarPowerUp(car, this.cars, this.powerUpHazards, this.particles, ev, msg.kind);
-      for (const hit of ev.powerUpHit) {
-        if (hit.isHuman) this.sound.playPowerUpHit(hit.kind, hit.blocked);
-      }
+      this.processPowerUpBroadcastEvents(ev);
       return;
     }
 
@@ -865,6 +884,9 @@ export class RallyGame {
       if (msg.bestLapTime !== null) {
         car.bestLapTime =
           car.bestLapTime === null ? msg.bestLapTime : Math.min(car.bestLapTime, msg.bestLapTime);
+      }
+      if (msg.lapTime > 4) {
+        this.announceLapRecordIfBeaten(car, msg.lapTime);
       }
       if (msg.finished && !car.finished) {
         car.finished = true;
@@ -1051,6 +1073,521 @@ export class RallyGame {
     this.renderOverlay();
   }
 
+  private showSportsBanner(
+    eyebrow: string,
+    headline: string,
+    subline: string,
+    icon: string,
+    accentColor: string,
+    tone: SportsCalloutBanner['tone'],
+    duration = 2.1,
+  ): void {
+    this.sportsBanner = {
+      id: this.nextBroadcastId++,
+      eyebrow,
+      headline,
+      subline,
+      icon,
+      accentColor,
+      tone,
+      timer: duration,
+      maxTimer: duration,
+    };
+  }
+
+  private pushBroadcastFeed(
+    icon: string,
+    text: string,
+    accentColor: string,
+    tone: BroadcastFeedItem['tone'],
+    duration = 4.4,
+  ): void {
+    this.broadcastFeed.unshift({
+      id: this.nextBroadcastId++,
+      icon,
+      text,
+      accentColor,
+      tone,
+      timer: duration,
+      maxTimer: duration,
+    });
+    if (this.broadcastFeed.length > 4) {
+      this.broadcastFeed.length = 4;
+    }
+  }
+
+  private setCarCombatBadge(car: CarState | undefined, badge: string, color: string, duration = 2.4): void {
+    if (!car) return;
+    car.powerUps.statusBadge = badge;
+    car.powerUps.statusColor = color;
+    car.powerUps.statusTimer = duration;
+  }
+
+  private isLocalPlayerCar(carId: number): boolean {
+    const car = this.cars[carId];
+    if (!car || !car.isHuman || car.isRemoteHuman) return false;
+    if (this.mode === 'online') return carId === this.onlineLocalSlot;
+    return true;
+  }
+
+  private getCarColorMeta(car: CarState): { key: CarColorKey; label: string; hex: string } {
+    const idx = ((car.liveryIndex % LIVERY_COLOR_KEYS.length) + LIVERY_COLOR_KEYS.length) % LIVERY_COLOR_KEYS.length;
+    const key = LIVERY_COLOR_KEYS[idx];
+    return {
+      key,
+      label: LIVERY_COLOR_LABELS[key],
+      hex: car.primaryColor,
+    };
+  }
+
+  /** Announce "New lap record by the [color] car!" whenever ANY car sets a new fastest lap! */
+  private announceLapRecordIfBeaten(car: CarState | undefined, lapTime: number): boolean {
+    if (!car || !Number.isFinite(lapTime) || lapTime < 4) return false;
+    const trackId = this.track.def.id;
+    const savedStageRecord = this.bestLaps[trackId] ?? null;
+    const beatAllTime = savedStageRecord !== null && lapTime < savedStageRecord - 0.01;
+    const beatRaceFastest = this.raceFastestLap !== null && lapTime < this.raceFastestLap - 0.01;
+    const firstEverStageBenchmark = savedStageRecord === null && this.raceFastestLap === null;
+
+    if (this.raceFastestLap === null || lapTime < this.raceFastestLap) {
+      this.raceFastestLap = lapTime;
+    }
+
+    if (!beatAllTime && !beatRaceFastest && !firstEverStageBenchmark) {
+      return false;
+    }
+
+    const col = this.getCarColorMeta(car);
+    const cue = `laprec_${col.key}` as AnnouncerCue;
+    const reason = beatAllTime
+      ? `${formatTime(lapTime)} — New all-time stage record!`
+      : firstEverStageBenchmark
+        ? `${formatTime(lapTime)} — New stage benchmark!`
+        : `${formatTime(lapTime)} — Fastest lap of the race!`;
+
+    this.sound.playAnnouncer(cue);
+    this.setCarCombatBadge(car, '⏱️ LAP RECORD!', col.hex, 2.8);
+    this.showSportsBanner(
+      beatAllTime ? 'ALL-TIME TRACK RECORD' : 'NEW FASTEST LAP',
+      `NEW LAP RECORD BY ${col.label.toUpperCase()} CAR!`,
+      `${car.name} · ${reason}`,
+      '⏱️',
+      col.hex,
+      'hype',
+      2.6,
+    );
+    this.pushBroadcastFeed(
+      '⏱️',
+      `New lap record by ${col.label} car (${car.name}) — ${formatTime(lapTime)}!`,
+      col.hex,
+      this.isLocalPlayerCar(car.id) ? 'hit' : 'info',
+      5.0,
+    );
+    return true;
+  }
+
+  /** Announce "[Color] car takes the lead!" whenever ANY car overtakes into 1st place! */
+  private checkLeadChangeCommentary(): void {
+    if (this.mode === 'timetrial' || this.cars.length < 2) return;
+    if (this.raceTime < 2.0) return;
+
+    // Sort active race order (finished cars keep finishOrder; live cars ranked by totalProgress)
+    let leader = this.cars[0];
+    for (let i = 1; i < this.cars.length; i++) {
+      const c = this.cars[i];
+      if (c.finished && leader.finished) {
+        if (c.finishOrder > 0 && (leader.finishOrder <= 0 || c.finishOrder < leader.finishOrder)) {
+          leader = c;
+        }
+      } else if (c.finished) {
+        leader = c;
+      } else if (!leader.finished && c.totalProgress > leader.totalProgress) {
+        leader = c;
+      }
+    }
+
+    if (!leader) return;
+    if (this.currentLeaderId < 0) {
+      this.currentLeaderId = leader.id;
+      return;
+    }
+
+    if (leader.id === this.currentLeaderId) return;
+
+    // Require a clean overtake margin so side-by-side bumper jitter doesn't ping-pong
+    const prevLeader = this.cars[this.currentLeaderId];
+    if (prevLeader && !leader.finished && !prevLeader.finished) {
+      if (leader.totalProgress - prevLeader.totalProgress < 0.0045) {
+        return;
+      }
+    }
+    if (this.raceTime - this.lastLeadChangeAt < 3.2) return;
+
+    this.currentLeaderId = leader.id;
+    this.lastLeadChangeAt = this.raceTime;
+
+    const col = this.getCarColorMeta(leader);
+    const isLocal = this.isLocalPlayerCar(leader.id);
+    const cue = `lead_${col.key}` as AnnouncerCue;
+
+    this.sound.playAnnouncer(cue);
+    if (!isLocal) {
+      this.setCarCombatBadge(leader, '👑 LEADER!', col.hex, 2.4);
+    }
+    this.showSportsBanner(
+      'LEAD CHANGE · P1',
+      `${col.label.toUpperCase()} CAR TAKES THE LEAD!`,
+      isLocal ? 'You moved into 1st place — defend the line!' : `${leader.name} just overtook into 1st place!`,
+      '👑',
+      col.hex,
+      isLocal ? 'hype' : 'deploy',
+      2.25,
+    );
+    this.pushBroadcastFeed(
+      '👑',
+      `${col.label} car (${leader.name}) takes the lead!`,
+      col.hex,
+      isLocal ? 'hit' : 'info',
+      4.4,
+    );
+  }
+
+  /** Rich motorsport sports commentary, hit-confirm chimes, live combat ticker & 3D rival hit badges! */
+  private processPowerUpBroadcastEvents(events: PhysicsEvents): void {
+    // 1. Mystery Box Pickups
+    for (const pk of events.powerUpPicked) {
+      const def = POWERUP_DEFS[pk.kind];
+      if (this.isLocalPlayerCar(pk.carId)) {
+        this.sound.playPowerUpPickup();
+        this.sound.playAnnouncer(Math.random() < 0.72 ? 'powerup' : 'mystery_box');
+        this.showSportsBanner(
+          'POWER-UP READY · PRESS SPACE',
+          `${def.name.toUpperCase()}!`,
+          def.desc,
+          def.icon,
+          def.color,
+          'deploy',
+          1.95,
+        );
+      }
+    }
+
+    // Track if a multi-hit EMP just fired on this tick so we give one epic celebration instead of spamming 3 hits
+    let localMultiEmpFired = false;
+
+    // 2. Power-Up Deployments & Activations
+    for (const pu of events.powerUpUsed) {
+      const actor = this.cars[pu.carId];
+      const def = POWERUP_DEFS[pu.kind];
+      const isLocal = this.isLocalPlayerCar(pu.carId);
+      const target =
+        pu.targetCarId !== undefined && pu.targetCarId >= 0 ? this.cars[pu.targetCarId] : undefined;
+
+      // Highlight dramatic active states on rival 3D nameplates
+      if (actor && !isLocal) {
+        if (pu.kind === 'antigrav') this.setCarCombatBadge(actor, '🛸 ANTI-GRAV', '#22d3ee', 2.4);
+        else if (pu.kind === 'nitro_star') this.setCarCombatBadge(actor, '⭐ SUPER STAR', '#facc15', 2.6);
+        else if (pu.kind === 'shield') this.setCarCombatBadge(actor, '🛡️ SHIELDED', '#67e8f9', 2.0);
+        else if (pu.kind === 'mega_boost') this.setCarCombatBadge(actor, '🔥 HYPER JET', '#38bdf8', 2.0);
+      }
+
+      if (isLocal) {
+        this.sound.playPowerUpActivate(pu.kind);
+
+        let headline = `${def.name.toUpperCase()}!`;
+        let subline = def.desc;
+        let eyebrow = 'SPORTS COMMENTARY';
+        let tone: SportsCalloutBanner['tone'] = 'deploy';
+        let cue: AnnouncerCue = pu.kind;
+
+        switch (pu.kind) {
+          case 'oil_drop':
+            headline = 'OIL DEPLOYED!';
+            subline = 'Slippery trap laid behind you — watch the mirrors!';
+            break;
+          case 'antigrav':
+            headline = 'ANTI-GRAVITY!';
+            subline = 'Floating 3m over the track — stay inside the road!';
+            break;
+          case 'rocket':
+            headline = 'HOMING ROCKET AWAY!';
+            subline = target ? `Locked onto ${target.name}!` : 'Tracking down the stage!';
+            break;
+          case 'nitro_star':
+            headline = 'SUPER STAR!';
+            subline = 'Invincible rainbow frenzy — smash through rivals!';
+            tone = 'hype';
+            break;
+          case 'mine':
+            headline = 'BLAST MINE ARMED!';
+            subline = 'Proximity explosive armed on the racing line!';
+            break;
+          case 'emp_shock':
+            if ((pu.hitCount ?? 0) >= 2) {
+              localMultiEmpFired = true;
+              eyebrow = 'MULTI-HIT SURGE!';
+              headline = `EMP ZAPPED ${pu.hitCount} RIVALS!`;
+              subline = 'Power cut across the field — massive gain!';
+              tone = 'hit';
+              cue = 'multi_hit';
+              this.sound.playHitConfirm('emp_shock', false);
+            } else {
+              headline = 'EMP LIGHTNING!';
+              subline = (pu.hitCount ?? 0) === 1 ? 'Rival power cut across the stage!' : 'Electric surge unleashed!';
+            }
+            break;
+          case 'shockwave':
+            headline = 'SONIC PULSE!';
+            subline = 'Blast wave clearing nearby rivals & traps!';
+            break;
+          case 'mega_boost':
+            headline = 'HYPER JET ENGAGED!';
+            subline = '100% Turbo refill + overdrive afterburner!';
+            break;
+          case 'spring_jump':
+            headline = 'MEGA JUMP!';
+            subline = 'Vaulting sky-high over traps & hairpins!';
+            break;
+          case 'shield':
+            headline = 'PLASMA SHIELD UP!';
+            subline = 'Next rocket, mine, oil, or shockwave blocked!';
+            tone = 'shield';
+            break;
+          case 'ice_freeze':
+            headline = 'CRYO WAVE!';
+            subline = 'Sub-zero frost blast launched down the road!';
+            break;
+          case 'swap_warp':
+            headline = 'MAGNET SLINGSHOT!';
+            subline = target ? `Grapple locked onto ${target.name}!` : 'Magnetic surge engaged!';
+            break;
+        }
+
+        this.sound.playAnnouncer(cue);
+        this.showSportsBanner(eyebrow, headline, subline, def.icon, def.color, tone, 2.05);
+
+        const feedLabel =
+          pu.kind === 'oil_drop'
+            ? 'You deployed Oil Slick!'
+            : pu.kind === 'mine'
+              ? 'You armed a Blast Mine!'
+              : pu.kind === 'rocket' && target
+                ? `You fired a Rocket at ${target.name}!`
+                : pu.kind === 'swap_warp' && target
+                  ? `You grappled onto ${target.name}!`
+                  : pu.kind === 'emp_shock' && (pu.hitCount ?? 0) > 0
+                    ? `Your EMP zapped ${pu.hitCount} rival${pu.hitCount === 1 ? '' : 's'}!`
+                    : `You activated ${def.name}!`;
+        this.pushBroadcastFeed(
+          def.icon,
+          feedLabel,
+          def.color,
+          localMultiEmpFired ? 'hit' : 'deploy',
+        );
+      } else if (actor) {
+        const rivalAction =
+          pu.kind === 'oil_drop'
+            ? `${actor.name} deployed Oil Slick`
+            : pu.kind === 'mine'
+              ? `${actor.name} dropped a Blast Mine`
+              : pu.kind === 'rocket'
+                ? `${actor.name} fired a Homing Rocket!`
+                : pu.kind === 'emp_shock'
+                  ? `${actor.name} triggered EMP Lightning!`
+                  : pu.kind === 'antigrav'
+                    ? `${actor.name} engaged Anti-Gravity!`
+                    : `${actor.name} used ${def.name}`;
+        this.pushBroadcastFeed(def.icon, rivalAction, def.color, 'deploy', 3.6);
+      }
+    }
+
+    // 3. Power-Up Hits & Shield Blocks (with full Attacker -> Victim commentary!)
+    for (const ph of events.powerUpHit) {
+      const victim = this.cars[ph.carId];
+      const attacker = ph.attackerId >= 0 ? this.cars[ph.attackerId] : undefined;
+      const def = POWERUP_DEFS[ph.kind];
+      const victimIsLocal = this.isLocalPlayerCar(ph.carId);
+      const attackerIsLocal = attacker ? this.isLocalPlayerCar(attacker.id) : false;
+
+      // Floating 3D combat badge right above the impacted car!
+      if (victim) {
+        if (ph.blocked) {
+          this.setCarCombatBadge(victim, '🛡️ BLOCKED!', '#67e8f9', 2.2);
+        } else {
+          const badgeMap: Record<typeof ph.kind, string> = {
+            oil_drop: '🛢️ SPUN OUT!',
+            rocket: '🚀 BLASTED!',
+            mine: '💣 BLOWN UP!',
+            ice_freeze: '❄️ FROZEN!',
+            emp_shock: '⚡ ZAPPED!',
+            shockwave: '💥 PULSED!',
+            nitro_star: '⭐ SMASHED!',
+            antigrav: '🛸 HIT!',
+            mega_boost: '🔥 HIT!',
+            spring_jump: '🦘 HIT!',
+            shield: '🛡️ HIT!',
+            swap_warp: '🧲 PULLED!',
+          };
+          this.setCarCombatBadge(victim, badgeMap[ph.kind] ?? '💥 HIT!', def.color, 2.6);
+        }
+      }
+
+      if (attackerIsLocal && !victimIsLocal && victim) {
+        // YOU HIT A RIVAL! Celebrate with hit-confirm chime, announcer hype & emerald banner!
+        this.sound.playHitConfirm(ph.kind, ph.blocked);
+
+        if (ph.blocked) {
+          this.sound.playAnnouncer('shield_blocked');
+          this.showSportsBanner(
+            'BLOCKED BY RIVAL',
+            'SHIELD BLOCKED!',
+            `${victim.name}'s Plasma Shield absorbed your ${def.name}!`,
+            '🛡️',
+            '#67e8f9',
+            'shield',
+            2.15,
+          );
+          this.pushBroadcastFeed('🛡️', `${victim.name} blocked your ${def.name}!`, '#67e8f9', 'shield');
+        } else {
+          if (ph.kind === 'emp_shock' && localMultiEmpFired) {
+            // Already showed big Multi-Hit EMP banner & announcer cue; just log each victim cleanly in the feed
+            this.pushBroadcastFeed('⚡', `Your EMP zapped ${victim.name}!`, '#2ee59d', 'hit');
+            continue;
+          }
+
+          let cue: AnnouncerCue = 'direct_hit';
+          let eyebrow = 'DIRECT HIT!';
+          let headline = 'TARGET WIPED OUT!';
+          let subline = `${victim.name} hit by your ${def.name}!`;
+          let feedText = `🎯 Your ${def.name} hit ${victim.name}!`;
+
+          if (ph.kind === 'oil_drop') {
+            cue = 'oil_hit';
+            eyebrow = 'OIL TRAP SPRUNG!';
+            headline = 'WHAT A SPIN!';
+            subline = `${victim.name} spun out on your Oil Slick!`;
+            feedText = `🛢️ ${victim.name} spun out on YOUR Oil Slick!`;
+          } else if (ph.kind === 'rocket') {
+            cue = 'rocket_hit';
+            eyebrow = 'DIRECT HIT!';
+            headline = 'BULLSEYE!';
+            subline = `Your Homing Rocket blasted ${victim.name} sky-high!`;
+            feedText = `🚀 YOUR Rocket blasted ${victim.name}!`;
+          } else if (ph.kind === 'mine') {
+            cue = 'mine_hit';
+            eyebrow = 'MINE DETONATED!';
+            headline = 'BOOM!';
+            subline = `${victim.name} drove right into your Blast Mine!`;
+            feedText = `💣 ${victim.name} hit YOUR Blast Mine!`;
+          } else if (ph.kind === 'ice_freeze') {
+            cue = 'freeze_hit';
+            eyebrow = 'CRYO IMPACT!';
+            headline = 'FROZEN SOLID!';
+            subline = `${victim.name}'s tires are frozen by your Cryo Wave!`;
+            feedText = `❄️ YOUR Cryo Wave froze ${victim.name}!`;
+          } else if (ph.kind === 'shockwave') {
+            cue = 'wipeout';
+            eyebrow = 'SONIC BLAST!';
+            headline = 'WHAT A WIPEOUT!';
+            subline = `Your Sonic Pulse launched ${victim.name} sideways!`;
+            feedText = `💥 YOUR Sonic Pulse blasted ${victim.name}!`;
+          } else if (ph.kind === 'nitro_star') {
+            cue = 'wipeout';
+            eyebrow = 'STAR TAKEDOWN!';
+            headline = 'UNSTOPPABLE!';
+            subline = `You smashed right through ${victim.name}!`;
+            feedText = `⭐ You smashed ${victim.name} with Super Star!`;
+          } else if (ph.kind === 'emp_shock') {
+            cue = 'direct_hit';
+            eyebrow = 'EMP DIRECT HIT!';
+            headline = 'POWER CUT!';
+            subline = `Your EMP zapped ${victim.name}!`;
+            feedText = `⚡ YOUR EMP zapped ${victim.name}!`;
+          }
+
+          this.sound.playAnnouncer(cue);
+          this.showSportsBanner(eyebrow, headline, subline, def.icon, '#2ee59d', 'hit', 2.45);
+          this.pushBroadcastFeed(def.icon, feedText, '#2ee59d', 'hit', 4.8);
+        }
+      } else if (victimIsLocal) {
+        // YOU GOT HIT (OR YOUR SHIELD SAVED YOU)!
+        this.sound.playPowerUpHit(ph.kind, ph.blocked);
+        if (ph.blocked) {
+          this.sound.playAnnouncer('shield_blocked');
+          this.showSportsBanner(
+            'PLASMA DEFENSE',
+            'SHIELD BLOCKED!',
+            attacker ? `Blocked ${attacker.name}'s ${def.name}!` : `Plasma Shield blocked ${def.name}!`,
+            '🛡️',
+            '#67e8f9',
+            'shield',
+            2.1,
+          );
+          this.pushBroadcastFeed(
+            '🛡️',
+            attacker ? `Your Shield blocked ${attacker.name}'s ${def.name}!` : 'Your Shield blocked a hazard!',
+            '#67e8f9',
+            'shield',
+          );
+        } else {
+          const hitCue: AnnouncerCue = ph.kind === 'ice_freeze' ? 'freeze_hit' : 'wipeout';
+          this.sound.playAnnouncer(hitCue);
+          this.showSportsBanner(
+            'INCOMING HIT!',
+            `${def.shortName} IMPACT!`,
+            attacker ? `Hit by ${attacker.name}'s ${def.name}!` : `Spun out on ${def.name}!`,
+            def.icon,
+            '#ff453a',
+            'danger',
+            2.15,
+          );
+          this.pushBroadcastFeed(
+            def.icon,
+            attacker ? `${attacker.name} hit YOU with ${def.name}!` : `You spun out on ${def.name}!`,
+            '#ff453a',
+            'danger',
+          );
+        }
+      } else if (victim && attacker) {
+        // RIVAL-ON-RIVAL ACTION IN THE LIVE BROADCAST FEED!
+        const msg = ph.blocked
+          ? `${victim.name}'s Shield blocked ${attacker.name}'s ${def.shortName}`
+          : ph.kind === 'oil_drop'
+            ? `${victim.name} spun out on ${attacker.name}'s Oil!`
+            : ph.kind === 'rocket'
+              ? `${attacker.name} rocketed ${victim.name}!`
+              : ph.kind === 'mine'
+                ? `${victim.name} hit ${attacker.name}'s Blast Mine!`
+                : ph.kind === 'ice_freeze'
+                  ? `${attacker.name} froze ${victim.name}!`
+                  : `${attacker.name} hit ${victim.name} with ${def.shortName}!`;
+        this.pushBroadcastFeed(ph.blocked ? '🛡️' : def.icon, msg, ph.blocked ? '#67e8f9' : def.color, 'info', 3.8);
+      }
+    }
+
+    // 4. Anti-Gravity Off-Track Drops
+    for (const ag of events.antigravDrop) {
+      const car = this.cars[ag.carId];
+      this.setCarCombatBadge(car, '🛸 OFF-TRACK!', '#22d3ee', 2.2);
+      if (this.isLocalPlayerCar(ag.carId)) {
+        this.sound.playAntiGravDrop();
+        this.sound.playAnnouncer('antigrav_lost');
+        this.showSportsBanner(
+          'ANTI-GRAVITY CUTOUT',
+          'OFF-TRACK DROP!',
+          'Drifted off the road — anti-gravity disengaged!',
+          '🛸',
+          '#ff453a',
+          'danger',
+          2.2,
+        );
+        this.pushBroadcastFeed('🛸', 'You drifted off-track & lost Anti-Gravity!', '#ff453a', 'danger');
+      } else if (car) {
+        this.pushBroadcastFeed('🛸', `${car.name} lost Anti-Gravity off-track!`, '#22d3ee', 'info', 3.6);
+      }
+    }
+  }
+
   private stepSimulation(dt: number): void {
     this.simTime += dt;
     this.shakeAmount = Math.max(0, this.shakeAmount - dt * 14);
@@ -1077,7 +1614,7 @@ export class RallyGame {
       updateTrackProps(this.props, this.cars, this.particles, dt, events);
       updateCarDebris(this.debris, dt);
       updateWrenches(this.wrenches, this.cars, dt, events);
-      updatePowerUpBoxes(this.powerUpBoxes, this.cars, this.particles, dt, events);
+      updatePowerUpBoxes(this.powerUpBoxes, this.cars, this.track, this.particles, dt, events);
       for (const car of this.cars) {
         if (car.powerUps.held) {
           car.powerUps.aiUseDelay -= dt;
@@ -1131,6 +1668,16 @@ export class RallyGame {
       if (this.lapToast) {
         this.lapToast.timer -= dt;
         if (this.lapToast.timer <= 0) this.lapToast = null;
+      }
+      if (this.sportsBanner) {
+        this.sportsBanner.timer -= dt;
+        if (this.sportsBanner.timer <= 0) this.sportsBanner = null;
+      }
+      for (let i = this.broadcastFeed.length - 1; i >= 0; i--) {
+        this.broadcastFeed[i].timer -= dt;
+        if (this.broadcastFeed[i].timer <= 0) {
+          this.broadcastFeed.splice(i, 1);
+        }
       }
 
       const events = createEmptyEvents();
@@ -1213,7 +1760,7 @@ export class RallyGame {
       updateTrackProps(this.props, this.cars, this.particles, dt, events);
       updateCarDebris(this.debris, dt);
       updateWrenches(this.wrenches, this.cars, dt, events);
-      updatePowerUpBoxes(this.powerUpBoxes, this.cars, this.particles, dt, events);
+      updatePowerUpBoxes(this.powerUpBoxes, this.cars, this.track, this.particles, dt, events);
       updatePowerUpHazards(this.powerUpHazards, this.cars, this.track, this.particles, dt, events);
       updateTornado(this.tornado, this.track, this.cars, this.particles, dt, events);
       this.particles.update(dt);
@@ -1313,37 +1860,7 @@ export class RallyGame {
       for (const oil of events.oilSpin) {
         if (oil.isHuman && isLocalCarId(oil.carId)) this.sound.playOilSpin();
       }
-      for (const pk of events.powerUpPicked) {
-        if (pk.isHuman && isLocalCarId(pk.carId)) {
-          this.sound.playPowerUpPickup();
-          const def = POWERUP_DEFS[pk.kind];
-          this.lapToast = { text: `${def.icon} ${def.name.toUpperCase()} — PRESS SPACE!`, good: true, timer: 1.9 };
-        }
-      }
-      for (const pu of events.powerUpUsed) {
-        if (pu.isHuman && isLocalCarId(pu.carId)) {
-          this.sound.playPowerUpActivate(pu.kind);
-          const def = POWERUP_DEFS[pu.kind];
-          this.lapToast = { text: `${def.icon} ${def.name.toUpperCase()}!`, good: true, timer: 1.4 };
-        }
-      }
-      for (const ph of events.powerUpHit) {
-        if (ph.isHuman && isLocalCarId(ph.carId)) {
-          this.sound.playPowerUpHit(ph.kind, ph.blocked);
-          if (ph.blocked) {
-            this.lapToast = { text: '🛡️ PLASMA SHIELD BLOCKED HIT!', good: true, timer: 1.8 };
-          } else {
-            const def = POWERUP_DEFS[ph.kind];
-            this.lapToast = { text: `${def.icon} HIT BY ${def.shortName}!`, good: false, timer: 1.8 };
-          }
-        }
-      }
-      for (const ag of events.antigravDrop) {
-        if (ag.isHuman && isLocalCarId(ag.carId)) {
-          this.sound.playAntiGravDrop();
-          this.lapToast = { text: '🛸 OFF-TRACK — ANTI-GRAV LOST!', good: false, timer: 1.9 };
-        }
-      }
+      this.processPowerUpBroadcastEvents(events);
       for (const lap of events.lapCompleted) {
         const car = this.cars[lap.carId];
         if (isOnline && car && (car.playerSlot === 0 || (!car.isHuman && isOnlineHost))) {
@@ -1385,13 +1902,40 @@ export class RallyGame {
               timer: 2.3,
             };
           }
+          const announcedRecord = this.announceLapRecordIfBeaten(car, lap.lapTime);
           this.saveBestLap(trackId, lap.lapTime);
           this.sound.playLap(lap.finished || (isTimeTrial && (prevBest === null || lap.lapTime < prevBest)));
+          if (!isTimeTrial && !lap.finished) {
+            randomizePowerUpBoxesForNewLap(this.powerUpBoxes, this.track, this.cars);
+            if (lap.lap === TOTAL_LAPS) {
+              this.sound.playAnnouncer('final_lap');
+              if (!announcedRecord) {
+                this.showSportsBanner(
+                  'WHITE FLAG · LAP 3 OF 3',
+                  'FINAL LAP!',
+                  'Mystery Boxes reshuffled to new random locations!',
+                  '🏁',
+                  '#facc15',
+                  'hype',
+                  2.6,
+                );
+              }
+              this.pushBroadcastFeed('🏁', 'FINAL LAP! Mystery Boxes reshuffled!', '#facc15', 'info', 4.6);
+            } else {
+              this.pushBroadcastFeed('🎁', `Lap ${lap.lap} — Mystery Boxes reshuffled!`, '#38bdf8', 'info', 3.6);
+            }
+          }
+        } else if (!isTimeTrial) {
+          // AI or non-local car completed a lap — check if THEY set a new lap record!
+          this.announceLapRecordIfBeaten(car, lap.lapTime);
         }
         if (lap.finished) {
           this.finishCounter += 1;
         }
       }
+
+      // Live "[Color] car takes the lead!" sports commentary whenever ANY car moves into 1st place!
+      this.checkLeadChangeCommentary();
 
       // Continuous driving audio driven by local player car with live throttle, 2WD rear-wheel contact & turbo state!
       const p1 = this.cars.find((c) => c.playerSlot === 0);
@@ -1479,6 +2023,8 @@ export class RallyGame {
       savedBestLap: this.bestLaps[this.track.def.id] ?? null,
       lastLapDelta: this.lastLapDelta,
       lapToast: this.lapToast,
+      sportsBanner: this.sportsBanner,
+      broadcastFeed: this.broadcastFeed,
       interpAlpha: Math.max(0, Math.min(1, this.accumulator / FIXED_DT)),
       focusCarIdx: this.mode === 'online' ? this.onlineLocalSlot : 0,
       onlineRoomCode: this.mode === 'online' ? this.net.roomCode : null,

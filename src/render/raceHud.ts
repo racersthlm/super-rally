@@ -104,6 +104,14 @@ export class RaceHUD {
   private powerupDescEl: HTMLElement | null = null;
   private powerupKeyEl: HTMLElement | null = null;
   private activeEffectPill: HTMLElement | null = null;
+  private sportsBannerEl: HTMLElement | null = null;
+  private sportsBannerIconEl: HTMLElement | null = null;
+  private sportsBannerEyebrowEl: HTMLElement | null = null;
+  private sportsBannerHeadlineEl: HTMLElement | null = null;
+  private sportsBannerSublineEl: HTMLElement | null = null;
+  private lastBannerId = -1;
+  private broadcastFeedEl: HTMLElement | null = null;
+  private lastFeedSig = '';
 
   private telemetry: TelemetryRefs[] = [];
   private cachedTrackId = '';
@@ -203,12 +211,22 @@ export class RaceHUD {
         </div>
 
         <div class="hud-center-col">
+          <div class="sports-banner hidden" id="hud-sports-banner">
+            <div class="sports-banner-icon" id="hud-sb-icon">🎯</div>
+            <div class="sports-banner-body">
+              <div class="sports-banner-eyebrow" id="hud-sb-eyebrow">RACE COMMENTARY</div>
+              <div class="sports-banner-headline" id="hud-sb-headline">DIRECT HIT!</div>
+              <div class="sports-banner-subline" id="hud-sb-subline"></div>
+            </div>
+          </div>
           <div class="pace-note-pill hidden" id="hud-pace">
             <span class="pace-icon-box" id="hud-pace-icon">&#8593;</span>
             <span class="pace-note-text" id="hud-pace-text">Sharp Left</span>
           </div>
           <div class="lap-toast-pill hidden" id="hud-lap-toast"></div>
         </div>
+
+        <div class="broadcast-feed" id="hud-broadcast-feed"></div>
 
         <div class="hud-bottom-row">
           <div class="minimap-card" id="hud-minimap-card">
@@ -264,6 +282,14 @@ export class RaceHUD {
     this.powerupDescEl = container.querySelector('#hud-pu-desc');
     this.powerupKeyEl = container.querySelector('#hud-pu-key');
     this.activeEffectPill = container.querySelector('#hud-active-effect');
+    this.sportsBannerEl = container.querySelector('#hud-sports-banner');
+    this.sportsBannerIconEl = container.querySelector('#hud-sb-icon');
+    this.sportsBannerEyebrowEl = container.querySelector('#hud-sb-eyebrow');
+    this.sportsBannerHeadlineEl = container.querySelector('#hud-sb-headline');
+    this.sportsBannerSublineEl = container.querySelector('#hud-sb-subline');
+    this.broadcastFeedEl = container.querySelector('#hud-broadcast-feed');
+    this.lastBannerId = -1;
+    this.lastFeedSig = '';
 
     this.telemetry = [];
     for (let i = 0; i < count; i++) {
@@ -331,6 +357,14 @@ export class RaceHUD {
     this.powerupDescEl = null;
     this.powerupKeyEl = null;
     this.activeEffectPill = null;
+    this.sportsBannerEl = null;
+    this.sportsBannerIconEl = null;
+    this.sportsBannerEyebrowEl = null;
+    this.sportsBannerHeadlineEl = null;
+    this.sportsBannerSublineEl = null;
+    this.broadcastFeedEl = null;
+    this.lastBannerId = -1;
+    this.lastFeedSig = '';
   }
 
   updateNameplates(plates: ProjectedNameplate[]): void {
@@ -344,14 +378,27 @@ export class RaceHUD {
       }
       el.style.display = 'inline-flex';
       el.style.transform = `translate3d(${p.screenX.toFixed(1)}px, ${p.screenY.toFixed(1)}px, 0) translate(-50%, -100%)`;
-      el.className = `car-nameplate ${p.isRemote ? 'remote' : 'ai'}`;
-      const labelText = p.name;
-      if (el.dataset.label !== labelText || el.dataset.color !== p.color) {
-        el.dataset.label = labelText;
-        el.dataset.color = p.color;
-        el.innerHTML = `<span class="np-dot" style="background:${p.color}"></span><span class="np-txt"></span>`;
-        const txt = el.querySelector('.np-txt');
-        if (txt) txt.textContent = labelText;
+      const hasBadge = Boolean(p.statusBadge);
+      el.className = `car-nameplate ${p.isRemote ? 'remote' : 'ai'}${hasBadge ? ' has-status' : ''}`;
+      const sig = `${p.name}|${p.color}|${p.statusBadge ?? ''}|${p.statusColor ?? ''}`;
+      if (el.dataset.sig !== sig) {
+        el.dataset.sig = sig;
+        el.innerHTML = '';
+        const dot = document.createElement('span');
+        dot.className = 'np-dot';
+        dot.style.background = p.color;
+        const txt = document.createElement('span');
+        txt.className = 'np-txt';
+        txt.textContent = p.name;
+        el.appendChild(dot);
+        el.appendChild(txt);
+        if (p.statusBadge) {
+          const badge = document.createElement('span');
+          badge.className = 'np-status-pill';
+          badge.textContent = p.statusBadge;
+          badge.style.background = p.statusColor ?? '#ff453a';
+          el.appendChild(badge);
+        }
       }
     }
   }
@@ -584,11 +631,71 @@ export class RaceHUD {
       }
     }
 
-    // 2. Co-driver pace note & Time Trial lap toast
-    this.updatePaceNote(state, cameraMode === 'chase3d' && (!state.lapToast || state.lapToast.timer <= 0));
+    // 2. Sports Broadcast Callout Banner + Co-driver pace note + Time Trial lap toast
+    const banner = state.sportsBanner && state.sportsBanner.timer > 0 ? state.sportsBanner : null;
+    if (
+      this.sportsBannerEl &&
+      this.sportsBannerIconEl &&
+      this.sportsBannerEyebrowEl &&
+      this.sportsBannerHeadlineEl &&
+      this.sportsBannerSublineEl
+    ) {
+      if (banner) {
+        if (this.lastBannerId !== banner.id) {
+          this.lastBannerId = banner.id;
+          this.sportsBannerEl.className = `sports-banner tone-${banner.tone}`;
+          this.sportsBannerEl.style.borderLeftColor = banner.accentColor;
+          this.sportsBannerEl.style.boxShadow = `0 12px 34px rgba(0, 0, 0, 0.55), 0 0 22px ${banner.accentColor}44`;
+          this.sportsBannerIconEl.textContent = banner.icon;
+          this.sportsBannerEyebrowEl.textContent = banner.eyebrow;
+          this.sportsBannerEyebrowEl.style.color = banner.accentColor;
+          this.sportsBannerHeadlineEl.textContent = banner.headline;
+          this.sportsBannerSublineEl.textContent = banner.subline;
+          this.sportsBannerSublineEl.style.display = banner.subline ? 'block' : 'none';
+          // Retrigger pop animation cleanly
+          void this.sportsBannerEl.offsetWidth;
+          this.sportsBannerEl.classList.add('pop');
+        }
+        const fadeOut = Math.min(1, banner.timer / 0.32);
+        this.sportsBannerEl.style.opacity = fadeOut.toFixed(2);
+      } else {
+        this.sportsBannerEl.className = 'sports-banner hidden';
+        this.sportsBannerEl.style.opacity = '0';
+        this.lastBannerId = -1;
+      }
+    }
+
+    // 2b. Live Motorsport Combat & Commentary Feed (upper-right ticker!)
+    if (this.broadcastFeedEl) {
+      const items = state.broadcastFeed ?? [];
+      const sig = items.map((it) => `${it.id}:${it.timer < 0.4 ? 'f' : 'v'}`).join('|');
+      if (sig !== this.lastFeedSig) {
+        this.lastFeedSig = sig;
+        this.broadcastFeedEl.innerHTML = '';
+        for (const it of items) {
+          const row = document.createElement('div');
+          row.className = `feed-pill tone-${it.tone}${it.timer < 0.4 ? ' fading' : ''}`;
+          row.style.borderLeftColor = it.accentColor;
+          const ic = document.createElement('span');
+          ic.className = 'feed-icon';
+          ic.textContent = it.icon;
+          const tx = document.createElement('span');
+          tx.className = 'feed-text';
+          tx.textContent = it.text;
+          row.appendChild(ic);
+          row.appendChild(tx);
+          this.broadcastFeedEl.appendChild(row);
+        }
+      }
+    }
+
+    this.updatePaceNote(
+      state,
+      cameraMode === 'chase3d' && !banner && (!state.lapToast || state.lapToast.timer <= 0),
+    );
 
     if (this.lapToastPill) {
-      if (state.lapToast && state.lapToast.timer > 0) {
+      if (!banner && state.lapToast && state.lapToast.timer > 0) {
         this.lapToastPill.textContent = state.lapToast.text;
         this.lapToastPill.className = `lap-toast-pill ${state.lapToast.good ? '' : 'warn'}`;
       } else {
