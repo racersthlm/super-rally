@@ -122,6 +122,7 @@ export interface LobbyPlayerProfile {
   ready: boolean;
   joinedAt: number;
   isCreator: boolean;
+  spectator?: boolean;
 }
 
 export interface LobbyRoomSettings {
@@ -130,6 +131,8 @@ export interface LobbyRoomSettings {
   isPublic: boolean;
   inRace: boolean;
   raceId: number;
+  /** Active race grid slots broadcast by Host so late-joining Drone Spectators can jump straight in! */
+  activeSlots?: RaceSlotAssignment[];
 }
 
 export interface PublicRoomAd {
@@ -137,6 +140,7 @@ export interface PublicRoomAd {
   hostName: string;
   stageIdx: number;
   players: number;
+  spectators?: number;
   maxPlayers: number;
   inRace: boolean;
   updatedAt: number;

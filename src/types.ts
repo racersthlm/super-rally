@@ -43,7 +43,25 @@ export interface SurfaceProfile {
   audioKind: 'tarmac' | 'wet' | 'gravel' | 'mud' | 'water' | 'snow' | 'none';
 }
 
-export type BiomeType = 'alpine' | 'forest' | 'highland' | 'canyon' | 'monte' | 'rallycross';
+export type BiomeType =
+  | 'alpine'
+  | 'forest'
+  | 'highland'
+  | 'canyon'
+  | 'monte'
+  | 'rallycross'
+  | 'sakura'
+  | 'midnight'
+  | 'aurora'
+  | 'sahara'
+  | 'autumn'
+  | 'volcano'
+  | 'nordic'
+  | 'jungle'
+  | 'mediterranean'
+  | 'glacier';
+
+export type WeatherType = 'clear' | 'rain' | 'snow' | 'dust' | 'petals' | 'ash';
 
 export interface SplinePoint {
   x: number;
@@ -81,7 +99,7 @@ export interface TrackDefinition {
   name: string;
   subtitle: string;
   biome: BiomeType;
-  weather: 'clear' | 'rain' | 'snow' | 'dust';
+  weather: WeatherType;
   hasTornado?: boolean;
   defaultWidth: number;
   points: SplinePoint[];
@@ -578,7 +596,7 @@ export interface GhostSample {
   z: number;
 }
 
-export type GameMode = 'championship' | 'single' | 'timetrial' | 'online';
+export type GameMode = 'championship' | 'single' | 'timetrial' | 'online' | 'spectator';
 export type CameraMode = 'chase3d' | 'overhead3d' | 'retro2d';
 export type PlayerCount = 1 | 2;
 export type GamePhase =

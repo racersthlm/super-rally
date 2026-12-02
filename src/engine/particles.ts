@@ -1,5 +1,5 @@
 import { SURFACES } from '../config/surfaces';
-import { HUD_HEIGHT, SCREEN_HEIGHT, SCREEN_WIDTH, SurfaceType, WORLD_HEIGHT, WORLD_WIDTH } from '../types';
+import { HUD_HEIGHT, SCREEN_HEIGHT, SCREEN_WIDTH, SurfaceType, WeatherType, WORLD_HEIGHT, WORLD_WIDTH } from '../types';
 
 export interface Particle {
   active: boolean;
@@ -36,7 +36,7 @@ export class ParticleSystem {
   readonly decalBridgeCanvas: HTMLCanvasElement;
   readonly decalBridgeCtx: CanvasRenderingContext2D;
   private cursor = 0;
-  private weatherKind: 'clear' | 'rain' | 'snow' | 'dust' = 'clear';
+  private weatherKind: WeatherType = 'clear';
 
   constructor() {
     for (let i = 0; i < MAX_PARTICLES; i++) {
@@ -67,7 +67,7 @@ export class ParticleSystem {
     this.decalBridgeCtx = this.decalBridgeCanvas.getContext('2d')!;
   }
 
-  reset(weather: 'clear' | 'rain' | 'snow' | 'dust'): void {
+  reset(weather: WeatherType): void {
     for (let i = 0; i < MAX_PARTICLES; i++) {
       this.particles[i].active = false;
     }
@@ -76,15 +76,55 @@ export class ParticleSystem {
 
     this.weatherKind = weather;
     this.weatherDrops.length = 0;
-    const count = weather === 'rain' ? 75 : weather === 'snow' ? 60 : weather === 'dust' ? 28 : 0;
+    const count =
+      weather === 'rain'
+        ? 75
+        : weather === 'snow'
+          ? 60
+          : weather === 'petals'
+            ? 46
+            : weather === 'ash'
+              ? 44
+              : weather === 'dust'
+                ? 28
+                : 0;
     for (let i = 0; i < count; i++) {
       this.weatherDrops.push({
         x: Math.random() * SCREEN_WIDTH,
         y: HUD_HEIGHT + Math.random() * (SCREEN_HEIGHT - HUD_HEIGHT),
-        vx: weather === 'rain' ? -46 : weather === 'snow' ? -14 + Math.random() * 10 : 38 + Math.random() * 20,
-        vy: weather === 'rain' ? 175 + Math.random() * 55 : weather === 'snow' ? 26 + Math.random() * 18 : 6 + Math.random() * 8,
-        len: weather === 'rain' ? 6 + Math.random() * 4 : weather === 'snow' ? 2 : 3,
-        color: weather === 'rain' ? 'rgba(176, 220, 255, 0.55)' : weather === 'snow' ? 'rgba(245, 252, 255, 0.8)' : 'rgba(224, 178, 120, 0.35)',
+        vx:
+          weather === 'rain'
+            ? -46
+            : weather === 'snow'
+              ? -14 + Math.random() * 10
+              : weather === 'petals'
+                ? 24 + Math.random() * 18
+                : weather === 'ash'
+                  ? 18 + Math.random() * 16
+                  : 38 + Math.random() * 20,
+        vy:
+          weather === 'rain'
+            ? 175 + Math.random() * 55
+            : weather === 'snow'
+              ? 26 + Math.random() * 18
+              : weather === 'petals'
+                ? 18 + Math.random() * 14
+                : weather === 'ash'
+                  ? -14 - Math.random() * 12
+                  : 6 + Math.random() * 8,
+        len: weather === 'rain' ? 6 + Math.random() * 4 : weather === 'snow' ? 2 : weather === 'petals' ? 3 : 3,
+        color:
+          weather === 'rain'
+            ? 'rgba(176, 220, 255, 0.55)'
+            : weather === 'snow'
+              ? 'rgba(245, 252, 255, 0.8)'
+              : weather === 'petals'
+                ? 'rgba(255, 182, 213, 0.82)'
+                : weather === 'ash'
+                  ? i % 3 === 0
+                    ? 'rgba(255, 130, 42, 0.85)'
+                    : 'rgba(195, 175, 165, 0.5)'
+                  : 'rgba(224, 178, 120, 0.35)',
       });
     }
   }

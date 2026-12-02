@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { LIVERIES } from '../art/spriteAtlas';
 import { RenderContextState } from '../render/renderer';
 import { sampleTerrainHeight, sampleTerrainSlope } from '../tracks/terrainHeight';
-import { CameraMode, HUD_HEIGHT, PlayerCount, SCREEN_HEIGHT, SCREEN_WIDTH, WORLD_HEIGHT, WORLD_WIDTH } from '../types';
+import { CameraMode, CarState, HUD_HEIGHT, PlayerCount, SCREEN_HEIGHT, SCREEN_WIDTH, WORLD_HEIGHT, WORLD_WIDTH } from '../types';
+import { RtxPipeline } from './rtxPipeline';
 import {
   BiomeAtmosphere,
   BRIDGE_PEAK_HEIGHT,
@@ -69,6 +70,30 @@ export interface ProjectedNameplate {
   statusColor?: string;
 }
 
+export interface SpectatorDroneInput {
+  forward: number; // -1..+1
+  strafe: number; // -1..+1
+  ascend: number; // -1..+1
+  yawDelta: number; // radians
+  pitchDelta: number; // radians
+  boost: boolean;
+  autoPilot: boolean;
+  trackCarId: number; // -1 = free look, 0..3 = gimbal tracks that car
+}
+
+export interface SpectatorDroneTelemetry {
+  x: number;
+  altitudeM: number;
+  z: number;
+  speedKmh: number;
+  yawDeg: number;
+  atPerimeter: boolean;
+  autoPilot: boolean;
+  trackCarId: number;
+  nearestCarDist: number;
+  nearestCarSpeed: number;
+}
+
 const MAX_3D_PARTICLES = 420;
 const WEATHER_COUNT = 160;
 
@@ -85,6 +110,12 @@ export class Renderer3D {
   private readonly headlight1: THREE.PointLight;
   private readonly headlight2: THREE.PointLight;
   private readonly sparkLight: THREE.PointLight;
+  private readonly rtxUnderglowLight: THREE.PointLight;
+  private readonly rtxTailLight: THREE.PointLight;
+  private readonly rtx: RtxPipeline;
+  private rtxEnabled = false;
+  private readonly rtxProbePos = new THREE.Vector3();
+  private readonly rtxSunWorldPos = new THREE.Vector3();
 
   private currentTrackId = '';
   private trackAssets: Track3DAssets | null = null;
@@ -121,6 +152,26 @@ export class Renderer3D {
   private droneInitialized = false;
   private readonly dronePos = new THREE.Vector3();
   private readonly droneLook = new THREE.Vector3();
+
+  // Interactive Flyable Spectator Drone physics state
+  private freeDroneInitialized = false;
+  private readonly freeDronePos = new THREE.Vector3(WORLD_WIDTH * 0.5, 110, WORLD_HEIGHT * 0.65);
+  private readonly freeDroneVel = new THREE.Vector3();
+  private freeDroneYaw = -Math.PI * 0.5;
+  private freeDronePitch = -0.38;
+  private freeDroneBank = 0;
+  private lastSpectatorTelemetry: SpectatorDroneTelemetry = {
+    x: WORLD_WIDTH * 0.5,
+    altitudeM: 28,
+    z: WORLD_HEIGHT * 0.65,
+    speedKmh: 0,
+    yawDeg: 0,
+    atPerimeter: false,
+    autoPilot: false,
+    trackCarId: -1,
+    nearestCarDist: 999,
+    nearestCarSpeed: 0,
+  };
 
   private decalTick = 0;
 
@@ -174,6 +225,11 @@ export class Renderer3D {
     this.scene.add(this.headlight2);
     this.sparkLight = new THREE.PointLight(0xff9d3b, 0, 62, 1.5);
     this.scene.add(this.sparkLight);
+    this.rtxUnderglowLight = new THREE.PointLight(0x22d3ee, 0, 56, 1.6);
+    this.scene.add(this.rtxUnderglowLight);
+    this.rtxTailLight = new THREE.PointLight(0xff2a2a, 0, 46, 1.6);
+    this.scene.add(this.rtxTailLight);
+    this.rtx = new RtxPipeline(this.renderer, this.scene, this.cam1);
 
     // 4 rally car rigs + 1 translucent Time Trial ghost rig
     for (let i = 0; i < LIVERIES.length; i++) {
@@ -359,9 +415,66 @@ export class Renderer3D {
     }
   }
 
-  startDroneFlyover(): void {
-    this.droneTime = 0;
-    this.droneInitialized = false;
+  startDroneFlyover(preservePose = false): void {
+    if (!preservePose) {
+      this.droneTime = 0;
+      this.droneInitialized = false;
+    }
+  }
+
+  /** Initialize flyable spectator drone either seamlessly from the current auto-drone pose or above the start grid */
+  initSpectatorDrone(track: RenderContextState['track'], inheritCurrentDrone = false): void {
+    if (inheritCurrentDrone && this.droneInitialized) {
+      this.freeDronePos.copy(this.dronePos);
+      const dx = this.droneLook.x - this.dronePos.x;
+      const dy = this.droneLook.y - this.dronePos.y;
+      const dz = this.droneLook.z - this.dronePos.z;
+      const horiz = Math.hypot(dx, dz) || 1;
+      this.freeDroneYaw = Math.atan2(dz, dx);
+      this.freeDronePitch = Math.max(-1.25, Math.min(0.45, Math.atan2(dy, horiz)));
+    } else {
+      const sn = track.startNode;
+      const backX = sn.x - sn.tx * 75 + sn.nx * 35;
+      const backZ = sn.y - sn.ty * 75 + sn.ny * 35;
+      const gH = sampleTerrainHeight(track.def.biome, backX, backZ);
+      this.freeDronePos.set(backX, gH + 56, backZ);
+      const dx = sn.x - backX;
+      const dy = (sampleTerrainHeight(track.def.biome, sn.x, sn.y) + 6) - (gH + 56);
+      const dz = sn.y - backZ;
+      const horiz = Math.hypot(dx, dz) || 1;
+      this.freeDroneYaw = Math.atan2(dz, dx);
+      this.freeDronePitch = Math.max(-1.25, Math.min(0.45, Math.atan2(dy, horiz)));
+    }
+    this.freeDroneVel.set(0, 0, 0);
+    this.freeDroneBank = 0;
+    this.freeDroneInitialized = true;
+  }
+
+  /** Smoothly reposition the spectator drone to a great vantage point near a chosen car */
+  swoopSpectatorToCar(car: CarState, track: RenderContextState['track']): void {
+    const behindX = car.x - Math.cos(car.angle) * 58 + Math.sin(car.angle) * 24;
+    const behindZ = car.y - Math.sin(car.angle) * 58 - Math.cos(car.angle) * 24;
+    const minX = -140;
+    const maxX = WORLD_WIDTH + 140;
+    const minZ = -140;
+    const maxZ = WORLD_HEIGHT + 140;
+    const cx = Math.max(minX, Math.min(maxX, behindX));
+    const cz = Math.max(minZ, Math.min(maxZ, behindZ));
+    const gH = sampleTerrainHeight(track.def.biome, cx, cz);
+    const carH = sampleTerrainHeight(track.def.biome, car.x, car.y) + car.z;
+    this.freeDronePos.set(cx, Math.max(gH + 20, carH + 34), cz);
+    this.freeDroneVel.set(car.vx * 0.45, 0, car.vy * 0.45);
+    const dx = car.x - cx;
+    const dy = carH + 4 - this.freeDronePos.y;
+    const dz = car.y - cz;
+    const horiz = Math.hypot(dx, dz) || 1;
+    this.freeDroneYaw = Math.atan2(dz, dx);
+    this.freeDronePitch = Math.max(-1.25, Math.min(0.45, Math.atan2(dy, horiz)));
+    this.freeDroneInitialized = true;
+  }
+
+  getSpectatorTelemetry(): SpectatorDroneTelemetry {
+    return this.lastSpectatorTelemetry;
   }
 
   setZoomTarget(target: number, snap = false): void {
@@ -382,6 +495,120 @@ export class Renderer3D {
 
   getProjectedNameplates(): ProjectedNameplate[] {
     return this.projectedNameplates;
+  }
+
+  /** Enable or disable Insane GPU Ray-Tracing Graphics Mode live (4K shadows, GTAO, UnrealBloom, God-Rays, Live CubeCamera reflections!) */
+  setRtxMode(enabled: boolean): void {
+    if (this.rtxEnabled === enabled) return;
+    this.rtxEnabled = enabled;
+
+    // Dynamically upgrade/downgrade hardware directional shadow map between 2048x2048 and 4096x4096!
+    const targetShadowSize = enabled ? 4096 : 2048;
+    if (this.sunLight.shadow.mapSize.width !== targetShadowSize) {
+      this.sunLight.shadow.mapSize.set(targetShadowSize, targetShadowSize);
+      this.sunLight.shadow.bias = enabled ? -0.00028 : -0.00045;
+      this.sunLight.shadow.normalBias = enabled ? 0.18 : 0.28;
+      if (this.sunLight.shadow.map) {
+        this.sunLight.shadow.map.dispose();
+        this.sunLight.shadow.map = null;
+      }
+      this.sunLight.shadow.needsUpdate = true;
+    }
+
+    if (!enabled) {
+      this.rtxUnderglowLight.intensity = 0;
+      this.rtxTailLight.intensity = 0;
+    }
+
+    this.applyRtxMaterialEnhancements(enabled, null);
+  }
+
+  isRtxEnabled(): boolean {
+    return this.rtxEnabled;
+  }
+
+  private applyRtxMaterialEnhancements(enabled: boolean, liveCubeEnv: THREE.CubeTexture | null): void {
+    const carEnv = enabled && liveCubeEnv ? liveCubeEnv : null;
+    for (const rig of this.carRigs) {
+      rig.root.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh)) return;
+        const mat = obj.material;
+        if (mat instanceof THREE.MeshStandardMaterial) {
+          if (mat.userData.baseEnvInt === undefined) {
+            mat.userData.baseEnvInt = mat.envMapIntensity;
+            mat.userData.baseRough = mat.roughness;
+            mat.userData.baseMetal = mat.metalness;
+          }
+          mat.envMap = carEnv;
+          mat.envMapIntensity = enabled ? Math.max(2.1, (mat.userData.baseEnvInt as number) * 1.65) : (mat.userData.baseEnvInt as number);
+          // Give painted body panels a gleaming wet-clearcoat automotive sheen in RTX mode!
+          if ((mat.userData.baseRough as number) < 0.55) {
+            mat.roughness = enabled ? Math.max(0.05, (mat.userData.baseRough as number) * 0.52) : (mat.userData.baseRough as number);
+            mat.metalness = enabled ? Math.min(0.92, (mat.userData.baseMetal as number) + 0.16) : (mat.userData.baseMetal as number);
+          }
+          mat.needsUpdate = true;
+        }
+      });
+    }
+
+    if (this.trackAssets) {
+      this.trackAssets.group.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh)) return;
+        const mat = obj.material;
+        if (mat instanceof THREE.MeshStandardMaterial) {
+          if (mat.userData.baseEnvInt === undefined) {
+            mat.userData.baseEnvInt = mat.envMapIntensity;
+          }
+          mat.envMapIntensity = enabled ? Math.min(2.6, (mat.userData.baseEnvInt as number) * 1.45) : (mat.userData.baseEnvInt as number);
+        }
+      });
+    }
+  }
+
+  private updateRtxDynamicCarLights(
+    focusCar: CarState | undefined,
+    pos: { x: number; y: number; z: number } | undefined,
+    time: number,
+  ): void {
+    if (!this.rtxEnabled || !focusCar || !pos || focusCar.crashTimer > 0) {
+      this.rtxUnderglowLight.intensity = 0;
+      this.rtxTailLight.intensity = 0;
+      return;
+    }
+
+    const pu = focusCar.powerUps;
+    if (pu.antigravTimer > 0) {
+      this.rtxUnderglowLight.color.setHex(0x22d3ee);
+      this.rtxUnderglowLight.intensity = 135;
+      this.rtxUnderglowLight.position.set(pos.x, pos.y - 2.0, pos.z);
+    } else if (pu.starTimer > 0) {
+      this.rtxUnderglowLight.color.setHSL((time * 2.2) % 1, 1.0, 0.55);
+      this.rtxUnderglowLight.intensity = 155;
+      this.rtxUnderglowLight.position.set(pos.x, pos.y + 1.5, pos.z);
+    } else if (pu.shieldTimer > 0) {
+      this.rtxUnderglowLight.color.setHex(0x67e8f9);
+      this.rtxUnderglowLight.intensity = 95;
+      this.rtxUnderglowLight.position.set(pos.x, pos.y + 1.5, pos.z);
+    } else if (focusCar.boosting || pu.megaBoostTimer > 0) {
+      this.rtxUnderglowLight.color.setHex(0xff7a1a);
+      this.rtxUnderglowLight.intensity = 125;
+      this.rtxUnderglowLight.position.set(
+        pos.x - Math.cos(focusCar.angle) * 9,
+        pos.y + 1.4,
+        pos.z - Math.sin(focusCar.angle) * 9,
+      );
+    } else {
+      this.rtxUnderglowLight.intensity = 0;
+    }
+
+    // Crisp crimson tail-light / brake-light pool illuminating wet asphalt behind the car!
+    const brakeBoost = focusCar.handbraking ? 1.85 : 1.0;
+    this.rtxTailLight.intensity = 42 * brakeBoost;
+    this.rtxTailLight.position.set(
+      pos.x - Math.cos(focusCar.angle) * 8.5,
+      pos.y + 2.2,
+      pos.z - Math.sin(focusCar.angle) * 8.5,
+    );
   }
 
   private ensureSize(): { width: number; height: number } {
@@ -428,6 +655,9 @@ export class Renderer3D {
     this.hemiLight.groundColor.setHex(atmo.hemiGroundHex);
 
     this.rebuildEnvironmentMap(atmo);
+    if (this.rtxEnabled) {
+      this.applyRtxMaterialEnhancements(true, this.rtx.getReflectionTexture());
+    }
 
     for (const rig of this.carRigs) {
       rig.headlightBeam.visible = atmo.headlights;
@@ -563,6 +793,7 @@ export class Renderer3D {
     dt: number,
     droneMode = false,
     fullViewport = false,
+    spectatorInput?: SpectatorDroneInput,
   ): ProjectedHonk[] {
     this.syncTrack(state);
     const { width, height } = this.ensureSize();
@@ -1125,91 +1356,246 @@ export class Renderer3D {
       this.smokeInst.instanceColor.needsUpdate = true;
     }
 
-    // Cinematic Free-Flying Drone View over the hills, track, bridges & live racing AI pack!
-    if (droneMode) {
-      this.droneTime += dt;
-      const t = this.droneTime;
-      const nodes = state.track.nodes;
-      const n = nodes.length;
+    // Interactive Flyable Drone Spectator Mode OR Cinematic Auto-Flying Drone Mode!
+    const isSpectator = Boolean(spectatorInput);
+    const useManualDrone = Boolean(spectatorInput && !spectatorInput.autoPilot);
+    if (droneMode || isSpectator) {
+      let tgtFov = 58;
+      let atPerimeter = false;
+      let rollBank = 0;
 
-      // Cycle smoothly every 9.5s between: (0) Low FPV Track Swoop, (1) Action Pack Heli-Orbit, (2) High Mountain Panorama
-      const phaseIdx = Math.floor(t / 9.5) % 3;
-      let tgtX = WORLD_WIDTH * 0.5;
-      let tgtY = 140;
-      let tgtZ = WORLD_HEIGHT * 0.5;
-      let lookX = WORLD_WIDTH * 0.5;
-      let lookY = 25;
-      let lookZ = WORLD_HEIGHT * 0.5;
-      let tgtFov = 56;
-
-      // Pick lead car for action tracking
-      let leadCar = state.cars[0];
-      for (const c of state.cars) {
-        if (c && (!leadCar || c.totalProgress > leadCar.totalProgress)) {
-          leadCar = c;
+      if (useManualDrone && spectatorInput) {
+        if (!this.freeDroneInitialized) {
+          this.initSpectatorDrone(state.track, this.droneInitialized);
         }
-      }
 
-      if (phaseIdx === 0 && n > 0) {
-        // Shot 1: Low-altitude weaving FPV drone flying smoothly along the 3D winding road & hills!
-        const nodeIdx = Math.floor(((t * 0.058) % 1) * n) % n;
-        const aheadIdx = (nodeIdx + 24) % n;
-        const nd = nodes[nodeIdx];
-        const ndAhead = nodes[aheadIdx];
-        const weave = Math.sin(t * 0.85) * 46;
-        tgtX = nd.x + nd.nx * weave;
-        tgtZ = nd.y + nd.ny * weave;
-        const gH = sampleTerrainHeight(biome, tgtX, tgtZ);
-        tgtY = gH + 34 + Math.sin(t * 0.72) * 14;
-        lookX = ndAhead.x;
-        lookZ = ndAhead.y;
-        lookY = sampleTerrainHeight(biome, lookX, lookZ) + 8;
-        tgtFov = 58;
-      } else if (phaseIdx === 1 && leadCar) {
-        // Shot 2: Dynamic heli-drone orbiting the live racing pack through corners & jumps!
-        const lp = interpCarPose(leadCar, state.interpAlpha);
-        const orbitAng = t * 0.52;
-        const rad = 82 + Math.sin(t * 0.65) * 26;
-        tgtX = lp.x + Math.cos(orbitAng) * rad;
-        tgtZ = lp.y + Math.sin(orbitAng) * rad;
-        const gH = sampleTerrainHeight(biome, tgtX, tgtZ);
-        const carH = sampleTerrainHeight(biome, lp.x, lp.y) + lp.z;
-        tgtY = Math.max(gH + 18, carH + 42 + Math.cos(t * 0.58) * 18);
-        lookX = lp.x + Math.cos(lp.angle) * 16;
-        lookZ = lp.y + Math.sin(lp.angle) * 16;
-        lookY = carH + 5;
-        tgtFov = 52;
-      } else {
-        // Shot 3: Sweeping high mountain ridge panorama showcasing the full sculpted stage!
-        const sweepAng = t * 0.24 - 0.6;
-        tgtX = WORLD_WIDTH * 0.5 + Math.cos(sweepAng) * 510;
-        tgtZ = WORLD_HEIGHT * 0.5 + Math.sin(sweepAng) * 340;
-        const gH = sampleTerrainHeight(biome, tgtX, tgtZ);
-        tgtY = Math.max(gH + 60, 215 + Math.sin(t * 0.45) * 55);
-        lookX = WORLD_WIDTH * 0.5 + Math.cos(sweepAng + 1.4) * 110;
-        lookZ = WORLD_HEIGHT * 0.5 + Math.sin(sweepAng + 1.4) * 75;
-        lookY = sampleTerrainHeight(biome, lookX, lookZ) + 12;
-        tgtFov = 48;
-      }
+        // Apply look inputs (mouse drag / pointer lock / gamepad right stick)
+        this.freeDroneYaw += spectatorInput.yawDelta;
+        this.freeDronePitch = Math.max(-1.26, Math.min(0.48, this.freeDronePitch + spectatorInput.pitchDelta));
 
-      if (!this.droneInitialized) {
-        this.dronePos.set(tgtX, tgtY, tgtZ);
-        this.droneLook.set(lookX, lookY, lookZ);
+        const fwdX = Math.cos(this.freeDroneYaw);
+        const fwdZ = Math.sin(this.freeDroneYaw);
+        const rightX = -Math.sin(this.freeDroneYaw);
+        const rightZ = Math.cos(this.freeDroneYaw);
+
+        const maxHorizSpd = spectatorInput.boost ? 345 : 165;
+        const maxVertSpd = spectatorInput.boost ? 185 : 95;
+        const wantVx = (fwdX * spectatorInput.forward + rightX * spectatorInput.strafe) * maxHorizSpd;
+        const wantVz = (fwdZ * spectatorInput.forward + rightZ * spectatorInput.strafe) * maxHorizSpd;
+        const wantVy = spectatorInput.ascend * maxVertSpd;
+
+        // Smooth cinema quadcopter acceleration & air damping
+        const resp = 1 - Math.exp(-6.8 * dt);
+        this.freeDroneVel.x += (wantVx - this.freeDroneVel.x) * resp;
+        this.freeDroneVel.y += (wantVy - this.freeDroneVel.y) * resp;
+        this.freeDroneVel.z += (wantVz - this.freeDroneVel.z) * resp;
+
+        this.freeDronePos.x += this.freeDroneVel.x * dt;
+        this.freeDronePos.y += this.freeDroneVel.y * dt;
+        this.freeDronePos.z += this.freeDroneVel.z * dt;
+
+        // Soft-clamped race area perimeter boundaries
+        const minX = -155;
+        const maxX = WORLD_WIDTH + 155;
+        const minZ = -155;
+        const maxZ = WORLD_HEIGHT + 155;
+        const maxY = 395;
+        if (this.freeDronePos.x <= minX) {
+          this.freeDronePos.x = minX;
+          this.freeDroneVel.x = Math.max(0, this.freeDroneVel.x);
+          atPerimeter = true;
+        } else if (this.freeDronePos.x >= maxX) {
+          this.freeDronePos.x = maxX;
+          this.freeDroneVel.x = Math.min(0, this.freeDroneVel.x);
+          atPerimeter = true;
+        }
+        if (this.freeDronePos.z <= minZ) {
+          this.freeDronePos.z = minZ;
+          this.freeDroneVel.z = Math.max(0, this.freeDroneVel.z);
+          atPerimeter = true;
+        } else if (this.freeDronePos.z >= maxZ) {
+          this.freeDronePos.z = maxZ;
+          this.freeDroneVel.z = Math.min(0, this.freeDroneVel.z);
+          atPerimeter = true;
+        }
+
+        const groundFloor = sampleTerrainHeight(biome, this.freeDronePos.x, this.freeDronePos.z) + 12;
+        if (this.freeDronePos.y < groundFloor) {
+          this.freeDronePos.y = groundFloor;
+          this.freeDroneVel.y = Math.max(0, this.freeDroneVel.y);
+        } else if (this.freeDronePos.y >= maxY) {
+          this.freeDronePos.y = maxY;
+          this.freeDroneVel.y = Math.min(0, this.freeDroneVel.y);
+          atPerimeter = true;
+        }
+
+        // Optional Gimbal Car-Track Lock: keeps camera centered on chosen car while you fly freely around it!
+        const trackedCar =
+          spectatorInput.trackCarId >= 0 ? state.cars[spectatorInput.trackCarId] : undefined;
+        if (trackedCar && trackedCar.crashTimer <= 0) {
+          const tp = interpCarPose(trackedCar, state.interpAlpha);
+          const carY = sampleTerrainHeight(biome, tp.x, tp.y) + tp.z + 5;
+          const dx = tp.x - this.freeDronePos.x;
+          const dy = carY - this.freeDronePos.y;
+          const dz = tp.y - this.freeDronePos.z;
+          const horiz = Math.hypot(dx, dz) || 1;
+          const desiredYaw = Math.atan2(dz, dx);
+          const desiredPitch = Math.max(-1.26, Math.min(0.45, Math.atan2(dy, horiz)));
+          let yawDiff = desiredYaw - this.freeDroneYaw;
+          while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+          while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+          const gimBlend = 1 - Math.exp(-7.5 * dt);
+          this.freeDroneYaw += yawDiff * gimBlend;
+          this.freeDronePitch += (desiredPitch - this.freeDronePitch) * gimBlend;
+        }
+
+        const lookDirX = Math.cos(this.freeDroneYaw) * Math.cos(this.freeDronePitch);
+        const lookDirY = Math.sin(this.freeDronePitch);
+        const lookDirZ = Math.sin(this.freeDroneYaw) * Math.cos(this.freeDronePitch);
+
+        this.dronePos.copy(this.freeDronePos);
+        this.droneLook.set(
+          this.freeDronePos.x + lookDirX * 120,
+          this.freeDronePos.y + lookDirY * 120,
+          this.freeDronePos.z + lookDirZ * 120,
+        );
         this.droneInitialized = true;
+
+        // Subtle FPV quadcopter bank when strafing sideways
+        const latSpeed = this.freeDroneVel.x * rightX + this.freeDroneVel.z * rightZ;
+        const targetBank = Math.max(-0.11, Math.min(0.11, -latSpeed * 0.00055));
+        this.freeDroneBank += (targetBank - this.freeDroneBank) * Math.min(1, 7 * dt);
+        rollBank = this.freeDroneBank;
+        tgtFov = spectatorInput.boost ? 66 : 58;
       } else {
-        // Smooth stabilized gimbal glide across hills and between shots!
-        const glide = 1 - Math.exp(-2.4 * dt);
-        this.dronePos.x += (tgtX - this.dronePos.x) * glide;
-        this.dronePos.y += (tgtY - this.dronePos.y) * glide;
-        this.dronePos.z += (tgtZ - this.dronePos.z) * glide;
-        this.droneLook.x += (lookX - this.droneLook.x) * glide;
-        this.droneLook.y += (lookY - this.droneLook.y) * glide;
-        this.droneLook.z += (lookZ - this.droneLook.z) * glide;
+        this.droneTime += dt;
+        const t = this.droneTime;
+        const nodes = state.track.nodes;
+        const n = nodes.length;
+
+        // Cycle smoothly every 9.5s between: (0) Low FPV Track Swoop, (1) Action Pack Heli-Orbit, (2) High Mountain Panorama
+        const phaseIdx = Math.floor(t / 9.5) % 3;
+        let tgtX = WORLD_WIDTH * 0.5;
+        let tgtY = 140;
+        let tgtZ = WORLD_HEIGHT * 0.5;
+        let lookX = WORLD_WIDTH * 0.5;
+        let lookY = 25;
+        let lookZ = WORLD_HEIGHT * 0.5;
+        tgtFov = 56;
+
+        // Pick lead car (or tracked car in Spectator Auto-Pilot!) for action tracking
+        let leadCar =
+          spectatorInput && spectatorInput.trackCarId >= 0
+            ? state.cars[spectatorInput.trackCarId]
+            : state.cars[0];
+        if (!spectatorInput || spectatorInput.trackCarId < 0) {
+          for (const c of state.cars) {
+            if (c && (!leadCar || c.totalProgress > leadCar.totalProgress)) {
+              leadCar = c;
+            }
+          }
+        }
+
+        if (phaseIdx === 0 && n > 0 && (!spectatorInput || spectatorInput.trackCarId < 0)) {
+          // Shot 1: Low-altitude weaving FPV drone flying smoothly along the 3D winding road & hills!
+          const nodeIdx = Math.floor(((t * 0.058) % 1) * n) % n;
+          const aheadIdx = (nodeIdx + 24) % n;
+          const nd = nodes[nodeIdx];
+          const ndAhead = nodes[aheadIdx];
+          const weave = Math.sin(t * 0.85) * 46;
+          tgtX = nd.x + nd.nx * weave;
+          tgtZ = nd.y + nd.ny * weave;
+          const gH = sampleTerrainHeight(biome, tgtX, tgtZ);
+          tgtY = gH + 34 + Math.sin(t * 0.72) * 14;
+          lookX = ndAhead.x;
+          lookZ = ndAhead.y;
+          lookY = sampleTerrainHeight(biome, lookX, lookZ) + 8;
+          tgtFov = 58;
+        } else if ((phaseIdx === 1 || (spectatorInput && spectatorInput.trackCarId >= 0)) && leadCar) {
+          // Shot 2: Dynamic heli-drone orbiting the live racing pack through corners & jumps!
+          const lp = interpCarPose(leadCar, state.interpAlpha);
+          const orbitAng = t * 0.52;
+          const rad = 82 + Math.sin(t * 0.65) * 26;
+          tgtX = lp.x + Math.cos(orbitAng) * rad;
+          tgtZ = lp.y + Math.sin(orbitAng) * rad;
+          const gH = sampleTerrainHeight(biome, tgtX, tgtZ);
+          const carH = sampleTerrainHeight(biome, lp.x, lp.y) + lp.z;
+          tgtY = Math.max(gH + 18, carH + 42 + Math.cos(t * 0.58) * 18);
+          lookX = lp.x + Math.cos(lp.angle) * 16;
+          lookZ = lp.y + Math.sin(lp.angle) * 16;
+          lookY = carH + 5;
+          tgtFov = 52;
+        } else {
+          // Shot 3: Sweeping high mountain ridge panorama showcasing the full sculpted stage!
+          const sweepAng = t * 0.24 - 0.6;
+          tgtX = WORLD_WIDTH * 0.5 + Math.cos(sweepAng) * 510;
+          tgtZ = WORLD_HEIGHT * 0.5 + Math.sin(sweepAng) * 340;
+          const gH = sampleTerrainHeight(biome, tgtX, tgtZ);
+          tgtY = Math.max(gH + 60, 215 + Math.sin(t * 0.45) * 55);
+          lookX = WORLD_WIDTH * 0.5 + Math.cos(sweepAng + 1.4) * 110;
+          lookZ = WORLD_HEIGHT * 0.5 + Math.sin(sweepAng + 1.4) * 75;
+          lookY = sampleTerrainHeight(biome, lookX, lookZ) + 12;
+          tgtFov = 48;
+        }
+
+        if (!this.droneInitialized) {
+          this.dronePos.set(tgtX, tgtY, tgtZ);
+          this.droneLook.set(lookX, lookY, lookZ);
+          this.droneInitialized = true;
+        } else {
+          // Smooth stabilized gimbal glide across hills and between shots!
+          const glide = 1 - Math.exp(-2.4 * dt);
+          this.dronePos.x += (tgtX - this.dronePos.x) * glide;
+          this.dronePos.y += (tgtY - this.dronePos.y) * glide;
+          this.dronePos.z += (tgtZ - this.dronePos.z) * glide;
+          this.droneLook.x += (lookX - this.droneLook.x) * glide;
+          this.droneLook.y += (lookY - this.droneLook.y) * glide;
+          this.droneLook.z += (lookZ - this.droneLook.z) * glide;
+        }
+
+        // Terrain clearance safety floor so the drone never clips a steep hill or ridge
+        const floorY = sampleTerrainHeight(biome, this.dronePos.x, this.dronePos.z) + 15;
+        if (this.dronePos.y < floorY) this.dronePos.y = floorY;
+
+        // Keep manual drone pose synced so toggling P (Auto -> Manual) is seamless!
+        this.freeDronePos.copy(this.dronePos);
+        this.freeDroneVel.set(0, 0, 0);
+        const dx = this.droneLook.x - this.dronePos.x;
+        const dy = this.droneLook.y - this.dronePos.y;
+        const dz = this.droneLook.z - this.dronePos.z;
+        this.freeDroneYaw = Math.atan2(dz, dx);
+        this.freeDronePitch = Math.max(-1.26, Math.min(0.45, Math.atan2(dy, Math.hypot(dx, dz) || 1)));
+        this.freeDroneInitialized = true;
       }
 
-      // Terrain clearance safety floor so the drone never clips a steep hill or ridge
-      const floorY = sampleTerrainHeight(biome, this.dronePos.x, this.dronePos.z) + 15;
-      if (this.dronePos.y < floorY) this.dronePos.y = floorY;
+      // Compute nearest car proximity & FPV telemetry for Spectator HUD & proximity engine audio!
+      if (isSpectator) {
+        let nearestDist = 9999;
+        let nearestSpd = 0;
+        for (const c of state.cars) {
+          if (!c || c.crashTimer > 0) continue;
+          const carY = sampleTerrainHeight(biome, c.x, c.y) + c.z;
+          const d = Math.hypot(c.x - this.dronePos.x, carY - this.dronePos.y, c.y - this.dronePos.z);
+          if (d < nearestDist) {
+            nearestDist = d;
+            nearestSpd = Math.hypot(c.vx, c.vy);
+          }
+        }
+        const gBelow = sampleTerrainHeight(biome, this.dronePos.x, this.dronePos.z);
+        const yawDeg = (((this.freeDroneYaw * 180) / Math.PI) % 360 + 360) % 360;
+        this.lastSpectatorTelemetry = {
+          x: this.dronePos.x,
+          altitudeM: Math.max(1, Math.round((this.dronePos.y - gBelow) / 3.2)),
+          z: this.dronePos.z,
+          speedKmh: Math.round(this.freeDroneVel.length() * 0.72),
+          yawDeg: Math.round(yawDeg),
+          atPerimeter,
+          autoPilot: Boolean(spectatorInput?.autoPilot),
+          trackCarId: spectatorInput?.trackCarId ?? -1,
+          nearestCarDist: nearestDist,
+          nearestCarSpeed: nearestSpd,
+        };
+      }
 
       // Clear haze dynamically with drone altitude so mountain vistas stay vivid & sharp!
       const altFrac = Math.max(0, Math.min(1, (this.dronePos.y - 35) / 210));
@@ -1224,17 +1610,40 @@ export class Renderer3D {
       if (weather !== 'clear') {
         this.weatherInst.visible = true;
         const wMat = this.weatherInst.material as THREE.MeshBasicMaterial;
-        wMat.color.setHex(weather === 'rain' ? 0xb8e0ff : weather === 'snow' ? 0xffffff : 0xe3b886);
-        const sy = weather === 'rain' ? 4.2 : 1.1;
-        const sx = weather === 'rain' ? 0.35 : 1.1;
-        const fallSpd = weather === 'rain' ? 115 : weather === 'snow' ? 22 : 10;
+        wMat.color.setHex(
+          weather === 'rain'
+            ? 0xb8e0ff
+            : weather === 'snow'
+              ? 0xffffff
+              : weather === 'petals'
+                ? 0xffb3d6
+                : weather === 'ash'
+                  ? 0xff7b29
+                  : 0xe3b886,
+        );
+        const sy = weather === 'rain' ? 4.2 : weather === 'petals' ? 0.9 : 1.1;
+        const sx = weather === 'rain' ? 0.35 : weather === 'petals' ? 1.45 : 1.1;
+        const fallSpd =
+          weather === 'rain' ? 115 : weather === 'snow' ? 22 : weather === 'petals' ? 13 : weather === 'ash' ? -15 : 10;
+        const weatherAnchor = useManualDrone ? this.dronePos : this.droneLook;
         for (let i = 0; i < WEATHER_COUNT; i++) {
           const ws = this.weatherSeeds[i];
-          const y = this.droneLook.y + (((ws.oy - state.time * fallSpd * ws.spd) % 68 + 68) % 68);
-          const driftX = weather === 'dust' ? ((state.time * 45 * ws.spd) % 180) - 90 : 0;
-          this.dummy.position.set(this.droneLook.x + ws.ox + driftX, y, this.droneLook.z + ws.oz);
+          const y = weatherAnchor.y + (((ws.oy - state.time * fallSpd * ws.spd) % 68 + 68) % 68) - 24;
+          const driftX =
+            weather === 'dust'
+              ? ((state.time * 45 * ws.spd) % 180) - 90
+              : weather === 'petals'
+                ? Math.sin(state.time * 1.9 + i) * 16 + ((state.time * 18 * ws.spd) % 140) - 70
+                : weather === 'ash'
+                  ? Math.sin(state.time * 2.4 + i) * 10
+                  : 0;
+          this.dummy.position.set(weatherAnchor.x + ws.ox + driftX, y, weatherAnchor.z + ws.oz);
           this.dummy.scale.set(sx, sy, sx);
-          this.dummy.rotation.set(0, 0, weather === 'rain' ? 0.16 : 0);
+          this.dummy.rotation.set(
+            weather === 'petals' ? state.time * 2 + i : 0,
+            weather === 'petals' ? state.time * 1.6 + i : 0,
+            weather === 'rain' ? 0.16 : 0,
+          );
           this.dummy.updateMatrix();
           this.weatherInst.setMatrixAt(i, this.dummy.matrix);
         }
@@ -1243,7 +1652,7 @@ export class Renderer3D {
         this.weatherInst.visible = false;
       }
 
-      // Aim shadow frustum at drone look-at point with altitude-scaled coverage
+      // Aim shadow frustum at drone focus point with altitude-scaled coverage
       const dFrust = 340 + 360 * altFrac;
       if (Math.abs(this.sunLight.shadow.camera.right - dFrust) > 2) {
         this.sunLight.shadow.camera.left = -dFrust;
@@ -1252,26 +1661,103 @@ export class Renderer3D {
         this.sunLight.shadow.camera.bottom = -dFrust * 0.8;
         this.sunLight.shadow.camera.updateProjectionMatrix();
       }
-      this.sunLight.target.position.copy(this.droneLook);
+      const shadowAnchor = useManualDrone
+        ? new THREE.Vector3(
+            this.dronePos.x + Math.cos(this.freeDroneYaw) * 90,
+            sampleTerrainHeight(biome, this.dronePos.x, this.dronePos.z),
+            this.dronePos.z + Math.sin(this.freeDroneYaw) * 90,
+          )
+        : this.droneLook;
+      this.sunLight.target.position.copy(shadowAnchor);
       this.sunLight.position.set(
-        this.droneLook.x + atmo.sunDir[0],
-        this.droneLook.y + atmo.sunDir[1] + 45,
-        this.droneLook.z + atmo.sunDir[2],
+        shadowAnchor.x + atmo.sunDir[0],
+        shadowAnchor.y + atmo.sunDir[1] + 45,
+        shadowAnchor.z + atmo.sunDir[2],
       );
       this.sunLight.target.updateMatrixWorld();
 
-      // Render FULL-SCREEN cinema viewport (no top HUD strip!)
+      // Render FULL-SCREEN cinema viewport!
       this.cam1.aspect = width / Math.max(100, height);
+      if (Math.abs(rollBank) > 0.0005) {
+        const rightX = -Math.sin(this.freeDroneYaw);
+        const rightZ = Math.cos(this.freeDroneYaw);
+        this.cam1.up.set(rightX * Math.sin(rollBank), Math.cos(rollBank), rightZ * Math.sin(rollBank));
+      } else {
+        this.cam1.up.set(0, 1, 0);
+      }
       this.cam1.position.copy(this.dronePos);
       this.cam1.lookAt(this.droneLook);
-      this.cam1.fov += (tgtFov - this.cam1.fov) * Math.min(1, 4 * dt);
+      this.cam1.fov += (tgtFov - this.cam1.fov) * Math.min(1, 5 * dt);
       this.cam1.updateProjectionMatrix();
 
       this.renderer.setScissorTest(false);
       this.renderer.setViewport(0, 0, width, height);
-      this.renderer.render(this.scene, this.cam1);
+      if (this.rtxEnabled) {
+        // Update live 360-degree HDR CubeCamera reflection probe around lead car & run full GPU RTX stack!
+        const leadRigIdx = focusIdx < carRigPositions.length ? focusIdx : 0;
+        const probePos = carRigPositions[leadRigIdx];
+        if (probePos) {
+          this.rtxProbePos.set(probePos.x, probePos.y + 4.5, probePos.z);
+          const cubeTex = this.rtx.updateLiveReflections(this.rtxProbePos, this.carRigs[leadRigIdx]?.root ?? null);
+          if (cubeTex) {
+            for (const rig of this.carRigs) {
+              rig.root.traverse((o) => {
+                if (o instanceof THREE.Mesh && o.material instanceof THREE.MeshStandardMaterial) {
+                  o.material.envMap = cubeTex;
+                }
+              });
+            }
+          }
+          this.updateRtxDynamicCarLights(state.cars[leadRigIdx], probePos, state.time);
+        }
+        this.rtxSunWorldPos.set(
+          this.dronePos.x + atmo.sunDir[0] * 3.5,
+          this.dronePos.y + atmo.sunDir[1] * 3.5 + 140,
+          this.dronePos.z + atmo.sunDir[2] * 3.5,
+        );
+        this.rtx.render({
+          width,
+          height,
+          sunWorldPos: this.rtxSunWorldPos,
+          sunColorHex: atmo.sunHex,
+          nightMode: atmo.headlights,
+          speedFrac: 0,
+        });
+      } else {
+        this.renderer.render(this.scene, this.cam1);
+      }
+
+      // Project floating 3D driver nameplates + live combat badges for ALL 4 racing cars in Spectator Mode!
+      this.projectedNameplates = [];
+      if (isSpectator) {
+        this.cam1.updateMatrixWorld();
+        for (let i = 0; i < state.cars.length; i++) {
+          const car = state.cars[i];
+          const pos = carRigPositions[i];
+          if (!car || !pos || car.crashTimer > 0) continue;
+          const hasStatus = car.powerUps.statusTimer > 0 && car.powerUps.statusBadge.length > 0;
+          this.projVec.set(pos.x, pos.y + 8.8, pos.z).project(this.cam1);
+          if (this.projVec.z > 1 || this.projVec.z < -1) continue;
+          const sx = (this.projVec.x * 0.5 + 0.5) * width;
+          const sy = (-this.projVec.y * 0.5 + 0.5) * height;
+          if (sx < -60 || sx > width + 60 || sy < 24 || sy > height - 24) continue;
+          this.projectedNameplates.push({
+            carId: car.id,
+            name: car.name,
+            color: car.primaryColor,
+            isRemote: Boolean(spectatorInput && spectatorInput.trackCarId === car.id),
+            screenX: sx,
+            screenY: sy,
+            statusBadge: hasStatus ? car.powerUps.statusBadge : undefined,
+            statusColor: hasStatus ? car.powerUps.statusColor : undefined,
+          });
+        }
+      }
       return [];
     }
+
+    // Ensure standard upright camera orientation when leaving banked spectator drone mode
+    this.cam1.up.set(0, 1, 0);
 
     // Smoothly animate 3D Chase <-> 3D Overview zoom swoop!
     const zoomAlpha = 1 - Math.exp(-5.8 * dt);
@@ -1296,18 +1782,40 @@ export class Renderer3D {
       const anchorZ = focusCar.y + (WORLD_HEIGHT * 0.5 - focusCar.y) * zEase;
       const anchorY = sampleTerrainHeight(biome, anchorX, anchorZ);
       const wMat = this.weatherInst.material as THREE.MeshBasicMaterial;
-      wMat.color.setHex(weather === 'rain' ? 0xb8e0ff : weather === 'snow' ? 0xffffff : 0xe3b886);
-      const sy = weather === 'rain' ? 4.2 : 1.1;
-      const sx = weather === 'rain' ? 0.35 : 1.1;
-      const fallSpd = weather === 'rain' ? 115 : weather === 'snow' ? 22 : 10;
+      wMat.color.setHex(
+        weather === 'rain'
+          ? 0xb8e0ff
+          : weather === 'snow'
+            ? 0xffffff
+            : weather === 'petals'
+              ? 0xffb3d6
+              : weather === 'ash'
+                ? 0xff7b29
+                : 0xe3b886,
+      );
+      const sy = weather === 'rain' ? 4.2 : weather === 'petals' ? 0.9 : 1.1;
+      const sx = weather === 'rain' ? 0.35 : weather === 'petals' ? 1.45 : 1.1;
+      const fallSpd =
+        weather === 'rain' ? 115 : weather === 'snow' ? 22 : weather === 'petals' ? 13 : weather === 'ash' ? -15 : 10;
 
       for (let i = 0; i < WEATHER_COUNT; i++) {
         const ws = this.weatherSeeds[i];
         const y = anchorY + (((ws.oy - state.time * fallSpd * ws.spd) % 68 + 68) % 68);
-        const driftX = weather === 'dust' ? ((state.time * 45 * ws.spd) % 180) - 90 : 0;
+        const driftX =
+          weather === 'dust'
+            ? ((state.time * 45 * ws.spd) % 180) - 90
+            : weather === 'petals'
+              ? Math.sin(state.time * 1.9 + i) * 16 + ((state.time * 18 * ws.spd) % 140) - 70
+              : weather === 'ash'
+                ? Math.sin(state.time * 2.4 + i) * 10
+                : 0;
         this.dummy.position.set(anchorX + ws.ox + driftX, y, anchorZ + ws.oz);
         this.dummy.scale.set(sx, sy, sx);
-        this.dummy.rotation.set(0, 0, weather === 'rain' ? 0.16 : 0);
+        this.dummy.rotation.set(
+          weather === 'petals' ? state.time * 2 + i : 0,
+          weather === 'petals' ? state.time * 1.6 + i : 0,
+          weather === 'rain' ? 0.16 : 0,
+        );
         this.dummy.updateMatrix();
         this.weatherInst.setMatrixAt(i, this.dummy.matrix);
       }
@@ -1403,7 +1911,42 @@ export class Renderer3D {
 
       this.renderer.setViewport(0, 0, width, playPxH);
       this.renderer.setScissor(0, 0, width, playPxH);
-      this.renderer.render(this.scene, this.cam1);
+      if (this.rtxEnabled && fullViewport) {
+        const focusPos = carRigPositions[focusIdx];
+        if (focusPos) {
+          this.rtxProbePos.set(focusPos.x, focusPos.y + 4.5, focusPos.z);
+          const cubeTex = this.rtx.updateLiveReflections(this.rtxProbePos, this.carRigs[focusIdx]?.root ?? null);
+          if (cubeTex) {
+            for (const rig of this.carRigs) {
+              rig.root.traverse((o) => {
+                if (o instanceof THREE.Mesh && o.material instanceof THREE.MeshStandardMaterial) {
+                  o.material.envMap = cubeTex;
+                }
+              });
+            }
+          }
+          this.updateRtxDynamicCarLights(focusCar, focusPos, state.time);
+        }
+        const spdFrac = focusCar
+          ? Math.max(0, Math.min(1, (Math.hypot(focusCar.vx, focusCar.vy) - 165) / 135))
+          : 0;
+        this.rtxSunWorldPos.set(
+          camX + atmo.sunDir[0] * 3.5,
+          camY + atmo.sunDir[1] * 3.5 + 140,
+          camZ + atmo.sunDir[2] * 3.5,
+        );
+        this.renderer.setScissorTest(false);
+        this.rtx.render({
+          width,
+          height: playPxH,
+          sunWorldPos: this.rtxSunWorldPos,
+          sunColorHex: atmo.sunHex,
+          nightMode: atmo.headlights,
+          speedFrac: focusCar?.boosting ? Math.max(0.55, spdFrac) : spdFrac,
+        });
+      } else {
+        this.renderer.render(this.scene, this.cam1);
+      }
 
       // Project floating 3D driver nameplates (always in Online mode; on combat hit/status in Offline modes!)
       const isOnlineMode = state.mode === 'online';

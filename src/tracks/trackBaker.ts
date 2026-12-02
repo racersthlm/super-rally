@@ -249,6 +249,126 @@ function biomePalette(biome: BiomeType): {
         treeMid: rgb(32, 106, 42),
         treeDark: rgb(18, 68, 28),
       };
+    case 'sakura':
+      return {
+        grass1: rgb(54, 128, 68),
+        grass2: rgb(42, 108, 56),
+        grass3: rgb(74, 148, 86),
+        hillDark: rgb(32, 78, 48),
+        wallTop: rgb(248, 224, 234),
+        wallSide: rgb(146, 110, 126),
+        treeLight: rgb(255, 192, 220),
+        treeMid: rgb(242, 132, 176),
+        treeDark: rgb(168, 72, 114),
+      };
+    case 'midnight':
+      return {
+        grass1: rgb(24, 32, 48),
+        grass2: rgb(18, 24, 38),
+        grass3: rgb(32, 42, 62),
+        hillDark: rgb(12, 18, 30),
+        wallTop: rgb(56, 214, 245),
+        wallSide: rgb(30, 44, 68),
+        treeLight: rgb(56, 220, 248),
+        treeMid: rgb(38, 92, 146),
+        treeDark: rgb(18, 34, 62),
+      };
+    case 'aurora':
+      return {
+        grass1: rgb(146, 186, 206),
+        grass2: rgb(122, 164, 188),
+        grass3: rgb(176, 214, 228),
+        hillDark: rgb(74, 112, 138),
+        wallTop: rgb(168, 248, 228),
+        wallSide: rgb(62, 98, 122),
+        treeLight: rgb(138, 238, 218),
+        treeMid: rgb(34, 96, 86),
+        treeDark: rgb(18, 54, 58),
+      };
+    case 'sahara':
+      return {
+        grass1: rgb(216, 166, 94),
+        grass2: rgb(196, 144, 76),
+        grass3: rgb(234, 188, 116),
+        hillDark: rgb(154, 102, 48),
+        wallTop: rgb(245, 224, 178),
+        wallSide: rgb(168, 126, 72),
+        treeLight: rgb(196, 148, 86),
+        treeMid: rgb(148, 102, 54),
+        treeDark: rgb(98, 64, 34),
+      };
+    case 'autumn':
+      return {
+        grass1: rgb(136, 112, 44),
+        grass2: rgb(116, 92, 34),
+        grass3: rgb(164, 128, 48),
+        hillDark: rgb(88, 64, 26),
+        wallTop: rgb(214, 152, 92),
+        wallSide: rgb(118, 72, 38),
+        treeLight: rgb(246, 168, 38),
+        treeMid: rgb(218, 88, 30),
+        treeDark: rgb(146, 38, 24),
+      };
+    case 'volcano':
+      return {
+        grass1: rgb(56, 48, 52),
+        grass2: rgb(42, 36, 40),
+        grass3: rgb(78, 56, 52),
+        hillDark: rgb(28, 24, 28),
+        wallTop: rgb(252, 124, 48),
+        wallSide: rgb(74, 42, 38),
+        treeLight: rgb(255, 110, 42),
+        treeMid: rgb(72, 56, 58),
+        treeDark: rgb(32, 26, 30),
+      };
+    case 'nordic':
+      return {
+        grass1: rgb(54, 144, 64),
+        grass2: rgb(44, 124, 54),
+        grass3: rgb(72, 164, 78),
+        hillDark: rgb(32, 94, 44),
+        wallTop: rgb(236, 238, 242),
+        wallSide: rgb(134, 140, 150),
+        treeLight: rgb(78, 162, 74),
+        treeMid: rgb(38, 112, 48),
+        treeDark: rgb(20, 68, 32),
+      };
+    case 'jungle':
+      return {
+        grass1: rgb(24, 108, 44),
+        grass2: rgb(18, 86, 34),
+        grass3: rgb(38, 134, 54),
+        hillDark: rgb(12, 58, 24),
+        wallTop: rgb(154, 134, 96),
+        wallSide: rgb(84, 68, 44),
+        treeLight: rgb(44, 154, 62),
+        treeMid: rgb(20, 104, 40),
+        treeDark: rgb(10, 58, 24),
+      };
+    case 'mediterranean':
+      return {
+        grass1: rgb(174, 164, 126),
+        grass2: rgb(150, 140, 104),
+        grass3: rgb(208, 200, 174),
+        hillDark: rgb(118, 112, 82),
+        wallTop: rgb(246, 248, 252),
+        wallSide: rgb(166, 178, 192),
+        treeLight: rgb(92, 126, 66),
+        treeMid: rgb(62, 94, 46),
+        treeDark: rgb(38, 62, 30),
+      };
+    case 'glacier':
+      return {
+        grass1: rgb(182, 216, 238),
+        grass2: rgb(152, 192, 222),
+        grass3: rgb(216, 238, 250),
+        hillDark: rgb(94, 138, 176),
+        wallTop: rgb(228, 246, 255),
+        wallSide: rgb(104, 156, 198),
+        treeLight: rgb(164, 228, 252),
+        treeMid: rgb(72, 146, 184),
+        treeDark: rgb(36, 86, 124),
+      };
   }
 }
 
@@ -415,7 +535,7 @@ function drawPixelTree(
   ctx.fillStyle = 'rgba(0,0,0,0.28)';
   ctx.fillRect(ix - radius + 2, iy - radius + 4, radius * 2, radius * 2 - 2);
 
-  if (biome === 'canyon') {
+  if (biome === 'canyon' || biome === 'sahara' || biome === 'volcano') {
     // Desert boulder / cactus cluster
     ctx.fillStyle = '#8a4c2d';
     ctx.fillRect(ix - radius, iy - radius + 1, radius * 2, radius * 2 - 2);
@@ -488,7 +608,7 @@ export function bakeTrack(def: TrackDefinition): BakedTrack {
         entryY: entry.y,
         exitX: exit.x,
         exitY: exit.y,
-        style: def.biome === 'forest' ? 'wood' : 'stone',
+        style: def.biome === 'forest' || def.biome === 'sakura' || def.biome === 'autumn' || def.biome === 'jungle' ? 'wood' : 'stone',
       });
     }
   }

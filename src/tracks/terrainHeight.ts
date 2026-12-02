@@ -77,6 +77,111 @@ export function sampleTerrainHeight(biome: BiomeType, x: number, y: number): num
       h = Math.max(0, 22 + centerBasin + eastBank + westBank + northCrest);
       break;
     }
+
+    case 'sakura': {
+      // Kyoto Mountain Touge: steep tiered hillside climb up to a temple ridge + fast plummeting downhill chute!
+      const tougeClimb = Math.pow(Math.max(0, 1 - v), 1.15) * 86;
+      const eastRidge = Math.exp(-((u - 0.84) ** 2 / 0.042 + (v - 0.34) ** 2 / 0.065)) * 42;
+      const westGorge = -Math.exp(-((u - 0.24) ** 2 / 0.03 + (v - 0.54) ** 2 / 0.04)) * 26;
+      const terraceWave = Math.sin(u * Math.PI * 3.0 + 0.4) * 14;
+      h = Math.max(0, 12 + tougeClimb + eastRidge + westGorge + terraceWave);
+      break;
+    }
+
+    case 'midnight': {
+      // Tokyo Midnight Express: super-fast undulating coastal highway + dramatic elevated viaduct approach!
+      const northOverpass = Math.exp(-((u - 0.5) ** 2 / 0.14 + (v - 0.14) ** 2 / 0.032)) * 38;
+      const eastSlope = Math.sin(u * Math.PI * 2.2) * 14;
+      const bayDip = -Math.exp(-((u - 0.5) ** 2 / 0.05 + (v - 0.52) ** 2 / 0.04)) * 18;
+      const southStraight = Math.sin(u * Math.PI * 1.5) * 8 * v;
+      h = Math.max(0, 16 + northOverpass + eastSlope + bayDip + southStraight);
+      break;
+    }
+
+    case 'aurora': {
+      // Lofoten Arctic Fjord: sheer coastal climb up frozen cliffs with plunging downhill crests!
+      const fjordClimb = Math.pow(Math.max(0, 1 - v), 1.05) * 90;
+      const twinPeaks =
+        Math.exp(-((u - 0.2) ** 2 / 0.035 + (v - 0.22) ** 2 / 0.04)) * 38 +
+        Math.exp(-((u - 0.82) ** 2 / 0.035 + (v - 0.24) ** 2 / 0.04)) * 44;
+      const icyHollow = -Math.exp(-((u - 0.5) ** 2 / 0.03 + (v - 0.58) ** 2 / 0.04)) * 26;
+      const swell = Math.cos(u * Math.PI * 3.2) * 12;
+      h = Math.max(0, 10 + fjordClimb + twinPeaks + icyHollow + swell);
+      break;
+    }
+
+    case 'sahara': {
+      // Sahara Dune Blitz: giant sweeping wind-sculpted desert sand dune rollers for massive air crests!
+      const dune1 = Math.sin(u * Math.PI * 3.4 + v * 1.4) * 26;
+      const dune2 = Math.cos(v * Math.PI * 2.8 - u * 1.2) * 22;
+      const northDune = Math.exp(-((u - 0.62) ** 2 / 0.06 + (v - 0.22) ** 2 / 0.04)) * 46;
+      const oasisBasin = -Math.exp(-((u - 0.24) ** 2 / 0.032 + (v - 0.62) ** 2 / 0.032)) * 22;
+      h = Math.max(0, 32 + dune1 + dune2 + northDune + oasisBasin);
+      break;
+    }
+
+    case 'autumn': {
+      // Vermont Maple Ridge: exhilarating rollercoaster Appalachian hills + central river valley under bridge!
+      const northRidge = (1 - v) * 68;
+      const coaster = Math.sin(u * Math.PI * 4.0) * 21;
+      const creekValley = -Math.exp(-((u - 0.5) ** 2 / 0.028 + (v - 0.5) ** 2 / 0.036)) * 28;
+      const eastBluff = Math.exp(-((u - 0.86) ** 2 / 0.04 + (v - 0.36) ** 2 / 0.05)) * 36;
+      h = Math.max(0, 18 + northRidge + coaster + creekValley + eastBluff);
+      break;
+    }
+
+    case 'volcano': {
+      // Etna Volcano Descent: MONSTER 98-unit volcanic caldera climb on north rim & plunging corkscrew!
+      const calderaRim = Math.pow(Math.max(0, 1 - v), 1.18) * 98;
+      const westCone = Math.exp(-((u - 0.18) ** 2 / 0.045 + (v - 0.25) ** 2 / 0.05)) * 42;
+      const craterPit = -Math.exp(-((u - 0.52) ** 2 / 0.042 + (v - 0.54) ** 2 / 0.045)) * 38;
+      const lavaShelf = Math.sin(u * Math.PI * 2.6 - 0.6) * 18;
+      h = Math.max(0, 16 + calderaRim + westCone + craterPit + lavaShelf);
+      break;
+    }
+
+    case 'nordic': {
+      // Jyväskylä 1000 Lakes: legendary Finnish rally rollercoaster jump crests at blistering speeds!
+      const jumpRollers = Math.sin(u * Math.PI * 5.2) * 18 + Math.cos(v * Math.PI * 3.2) * 16;
+      const northHill = Math.exp(-((u - 0.48) ** 2 / 0.07 + (v - 0.16) ** 2 / 0.035)) * 44;
+      const lakeDip = -Math.exp(-((u - 0.8) ** 2 / 0.035 + (v - 0.56) ** 2 / 0.04)) * 22;
+      const westCrest = Math.exp(-((u - 0.16) ** 2 / 0.04 + (v - 0.44) ** 2 / 0.05)) * 34;
+      h = Math.max(0, 26 + jumpRollers + northHill + lakeDip + westCrest);
+      break;
+    }
+
+    case 'jungle': {
+      // Borneo Monsoon Jungle: steep misty canyon walls dropping into deep flooded river gorges!
+      const canyonWalls =
+        Math.exp(-((u - 0.14) ** 2 / 0.045 + (v - 0.32) ** 2 / 0.06)) * 56 +
+        Math.exp(-((u - 0.86) ** 2 / 0.045 + (v - 0.36) ** 2 / 0.06)) * 58;
+      const northSlope = (1 - v) * 44;
+      const centralGorge = -Math.exp(-((u - 0.5) ** 2 / 0.035 + (v - 0.52) ** 2 / 0.048)) * 34;
+      const ripple = Math.sin(u * Math.PI * 3.0) * Math.sin(v * Math.PI * 2.5) * 14;
+      h = Math.max(0, 24 + canyonWalls + northSlope + centralGorge + ripple);
+      break;
+    }
+
+    case 'mediterranean': {
+      // Santorini Cliff Sprint: soaring white-cliff ocean terrace high on the north plunging down to the harbor!
+      const cliffRise = Math.pow(Math.max(0, 1 - v), 1.08) * 84;
+      const headland = Math.exp(-((u - 0.78) ** 2 / 0.05 + (v - 0.24) ** 2 / 0.045)) * 36;
+      const harborCove = -Math.exp(-((u - 0.32) ** 2 / 0.04 + (v - 0.78) ** 2 / 0.035)) * 20;
+      const coastalWave = Math.sin(u * Math.PI * 2.6) * 15;
+      h = Math.max(0, 14 + cliffRise + headland + harborCove + coastalWave);
+      break;
+    }
+
+    case 'glacier': {
+      // Patagonia Glacier Peak: EXTREME 105-unit Andean ice mountain climb & glacial crevasse valley!
+      const andeanClimb = Math.pow(Math.max(0, 1 - v), 1.22) * 105;
+      const eastSpire = Math.exp(-((u - 0.86) ** 2 / 0.04 + (v - 0.22) ** 2 / 0.045)) * 46;
+      const westSpire = Math.exp(-((u - 0.14) ** 2 / 0.04 + (v - 0.26) ** 2 / 0.045)) * 42;
+      const crevasse = -Math.exp(-((u - 0.5) ** 2 / 0.026 + (v - 0.54) ** 2 / 0.04)) * 36;
+      const ridge = Math.cos(u * Math.PI * 3.0) * 14;
+      h = Math.max(0, 14 + andeanClimb + eastSpire + westSpire + crevasse + ridge);
+      break;
+    }
   }
 
   return Math.max(0, h) * edgeFade;

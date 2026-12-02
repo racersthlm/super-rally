@@ -12,13 +12,14 @@ No download or account required. Open the link in any modern desktop browser, or
 
 ## Features
 
-- **3 Camera Modes**: Switch seamlessly on the fly between **3D Chase Cam**, **3D Overhead Overview** (with smooth mouse-wheel zoom), and **2D Retro Top-Down**.
+- **3 Camera Modes + Title Drone Flyover**: Switch seamlessly between **3D Chase Cam**, **3D Overhead Overview** (with smooth mouse-wheel zoom), and **2D Retro Top-Down**. The Title Screen runs a live 3D cinematic Drone Flyover at all times — click anywhere outside the menu panels for unobstructed full-screen Drone View.
+- **✨ Insane RTX Graphics Mode (`G`)**: Optional GPU-heavy rendering mode featuring **4096×4096 shadows**, real-time **CubeCamera live reflections**, **Ground-Truth Ambient Occlusion (`GTAOPass`)**, **HDR `UnrealBloomPass`**, custom GLSL **Volumetric God-Rays & Anamorphic Headlight Flares**, and dynamic underglow/brake lights.
 - **Game Modes**:
-  - **Championship** — Race all 6 stages, collect Golden Wrenches to repair on-track and buy **Service Park** upgrades (Tires & Grip, Mud Suspension, Turbo Accel, Top Speed).
-  - **Single Stage** — Jump straight into any of the 6 stages.
+  - **Championship** — Race all 16 global stages, collect Golden Wrenches to repair on-track and buy **Service Park** upgrades (Tires & Grip, Mud Suspension, Turbo Accel, Top Speed).
+  - **Single Stage** — Jump straight into any of the 16 stages.
   - **Time Trial** — Solo hot-lapping with saved best lap records and a live ghost car.
   - **2-Player Local** — Split-screen 3D Chase or shared overhead racing on one keyboard/gamepads.
-  - **Online Multiplayer (Up to 4 Players)** — Create public or private rooms, share an invite link, pick car liveries, fill empty seats with AI, and race over lightweight zero-server WebSocket MQTT transport.
+  - **Online Multiplayer & Flyable Drone Spectator** — Create public or private rooms, share an invite link (`?room=CODE`), pick liveries, or toggle **🛸 Drone Spectator** (even mid-race!) to fly your own 3D cinema drone freely around the live multiplayer race arena (`WASD` fly, `Space`/`C` altitude, drag/double-click look, `1`–`4` track cars, `P` Auto-Pilot).
 - **Mixed-Surface Physics & Directional Damage**: Distinct grip, drift, and drag across Tarmac, Wet Tarmac, Gravel, Mud, Water, Snow, and Jump Ramps — plus 4-corner spring-damper suspension, flying body panels (bumpers, hood, doors, spoiler), and rescue-helicopter crash recovery.
 - **12 Crazy Power-Ups**:
   - Mystery Boxes spawn at random track locations, relocate to a new random spot every respawn, and reshuffle on every new lap.
@@ -41,7 +42,7 @@ No download or account required. Open the link in any modern desktop browser, or
 
 ---
 
-## 6 Rally Stages
+## 16 Global Rally Stages
 
 1. **Alpine Hairpins** — Long tarmac switchbacks into a sweeping gravel pass & creek
 2. **Timber Creek** — Forest gravel figure-8 with wooden bridge & mud bogs
@@ -49,6 +50,16 @@ No download or account required. Open the link in any modern desktop browser, or
 4. **Red Rock Canyon** — High-speed desert gravel, jump ramps & dust tornado
 5. **Col de Turini** — Monte Carlo tarmac into icy snow hairpins & wet descent
 6. **Rallycross Finale** — All surfaces in one long lap with stadium bridge & jump
+7. **Kyoto Sakura Touge** — Japan spring twilight, drifting pink cherry petals & steep mountain switchbacks
+8. **Tokyo Midnight** — Neon-lit night rain, flat-out expressway straights & elevated viaduct
+9. **Lofoten Aurora Ice** — Arctic polar night under Northern Lights & steep snow-packed fjords
+10. **Sahara Dune Blitz** — Blazing sunset dunes, super-fast sand straights & desert tornado
+11. **Vermont Maple Ridge** — Peak autumn golden hills, wooden bridge figure-8 & crimson maples
+12. **Etna Volcano Descent** — Monster steep volcanic caldera climb, rising glowing ash & corkscrew drop
+13. **Jyvaskyla 1000 Lakes** — Flat-out Finnish midsummer gravel straights & 5 massive blind-crest jumps
+14. **Borneo Monsoon** — Tropical storm canyon, flooded rivers, deep mud & jungle bridge
+15. **Santorini Cliff Sprint** — Sun-drenched Aegean cliff terrace, blazing tarmac & white gravel
+16. **Patagonia Glacier** — Extreme Andean blizzard climb, ice crevasse bridge & plunging descent
 
 ---
 
@@ -62,7 +73,7 @@ No download or account required. Open the link in any modern desktop browser, or
 | **Handbrake Drift** | `C`, `Ctrl`, or `X` | `C` or `Left Ctrl` | `Right Ctrl` or `,` |
 
 - **Gamepads** are supported automatically for both players.
-- **Shortcuts**: `V` Cycle Camera (3D Chase / 3D Overview / 2D Retro) · `Z` / `Tab` / `Mouse Wheel` Zoom Overview · `H` / `E` Horn · `M` Mute Audio · `R` Restart Stage · `Esc` Main Menu / Lobby.
+- **Shortcuts**: `G` Toggle Insane RTX Graphics · `V` Cycle Camera (3D Chase / 3D Overview / 2D Retro) · `Z` / `Tab` / `Mouse Wheel` Zoom Overview · `H` / `E` Horn · `M` Mute Audio · `R` Restart Stage · `Esc` Main Menu / Lobby.
 
 ---
 

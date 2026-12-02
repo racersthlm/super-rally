@@ -28,9 +28,10 @@ const textDec = new TextDecoder();
 
 export interface ConnectedPlayerView {
   peerId: string;
-  slot: number; // 0..2 deterministic seat order
+  slot: number; // 0..2 deterministic driver seat order (-1 for spectators)
   isSelf: boolean;
   isHost: boolean;
+  spectator: boolean;
   name: string;
   livery: number;
   ready: boolean;
@@ -106,6 +107,7 @@ export class P2PMultiplayerClient {
     ready: false,
     joinedAt: Date.now(),
     isCreator: false,
+    spectator: false,
   };
 
   private localSettings: LobbyRoomSettings = {
@@ -203,6 +205,7 @@ export class P2PMultiplayerClient {
       hostName: this.localProfile.name,
       stageIdx: this.localSettings.stageIdx,
       players: this.getPlayers().length,
+      spectators: this.getSpectators().length,
       maxPlayers: MAX_ONLINE_PLAYERS,
       inRace: this.localSettings.inRace,
       updatedAt: Date.now(),
@@ -251,7 +254,13 @@ export class P2PMultiplayerClient {
   async connectRoom(
     rawCode: string,
     driverName: string,
-    options?: { isCreate?: boolean; isPublic?: boolean; stageIdx?: number; preferredLivery?: number },
+    options?: {
+      isCreate?: boolean;
+      isPublic?: boolean;
+      stageIdx?: number;
+      preferredLivery?: number;
+      spectator?: boolean;
+    },
   ): Promise<void> {
     await this.leaveRoom();
 
@@ -271,12 +280,14 @@ export class P2PMultiplayerClient {
     this.wasHost = isCreate;
 
     const cleanName = driverName.trim().slice(0, 14) || 'Rally Driver';
+    const wantsSpectator = Boolean(options?.spectator);
     this.localProfile = {
       name: cleanName,
       livery: options?.preferredLivery ?? (isCreate ? 0 : 1),
-      ready: false,
+      ready: wantsSpectator,
       joinedAt: Date.now(),
       isCreator: isCreate,
+      spectator: wantsSpectator,
     };
     this.localSettings = {
       stageIdx: options?.stageIdx ?? 0,
@@ -402,16 +413,16 @@ export class P2PMultiplayerClient {
       if (msg.type === 'hello') {
         const isBrandNewPeer = !this.remoteProfiles.has(senderId);
 
-        // Enforce 3-player room cap cleanly for late joiners
-        if (isBrandNewPeer && !this.createdRoom && !this.hasSeenRemotePeer && this.remoteProfiles.size >= MAX_ONLINE_PLAYERS) {
-          const code = this.roomCode;
-          void this.leaveRoom().then(() => {
-            this.status = 'error';
-            this.lastError = `Room ${code} is full (max ${MAX_ONLINE_PLAYERS} drivers).`;
-            this.callbacks.onError(this.lastError);
-            this.callbacks.onLobbyChange();
-          });
-          return;
+        // If driver seats are full when joining, automatically switch late joiners into Drone Spectator mode!
+        if (isBrandNewPeer && !this.createdRoom && !this.localProfile.spectator) {
+          let remoteDrivers = 0;
+          for (const rp of this.remoteProfiles.values()) {
+            if (!rp.spectator) remoteDrivers++;
+          }
+          if (!msg.profile.spectator) remoteDrivers++;
+          if (remoteDrivers >= MAX_ONLINE_PLAYERS) {
+            this.localProfile = { ...this.localProfile, spectator: true, ready: true };
+          }
         }
 
         const prev = this.remoteProfiles.get(senderId);
@@ -420,6 +431,7 @@ export class P2PMultiplayerClient {
           prev.name !== msg.profile.name ||
           prev.livery !== msg.profile.livery ||
           prev.ready !== msg.profile.ready ||
+          Boolean(prev.spectator) !== Boolean(msg.profile.spectator) ||
           prev.isCreator !== msg.profile.isCreator;
 
         this.remoteProfiles.set(senderId, msg.profile);
@@ -428,11 +440,15 @@ export class P2PMultiplayerClient {
 
         let settingsChanged = false;
         if (msg.settings && !this.isHost()) {
+          const prevSlotsLen = this.localSettings.activeSlots?.length ?? 0;
+          const nextSlotsLen = msg.settings.activeSlots?.length ?? 0;
           if (
             msg.settings.stageIdx !== this.localSettings.stageIdx ||
             msg.settings.aiFill !== this.localSettings.aiFill ||
             msg.settings.inRace !== this.localSettings.inRace ||
-            msg.settings.isPublic !== this.localSettings.isPublic
+            msg.settings.raceId !== this.localSettings.raceId ||
+            msg.settings.isPublic !== this.localSettings.isPublic ||
+            prevSlotsLen !== nextSlotsLen
           ) {
             this.localSettings = { ...msg.settings };
             settingsChanged = true;
@@ -564,17 +580,15 @@ export class P2PMultiplayerClient {
     this.wasHost = false;
   }
 
-  /** Ordered list of currently connected players (slot 0 = deterministic Host) */
-  getPlayers(): ConnectedPlayerView[] {
+  /** Ordered list of all connected members (drivers + spectators), with deterministic Host at index 0 */
+  private getAllMembersSorted(): Array<{ peerId: string; profile: LobbyPlayerProfile }> {
     if (!this.selfPeerId) return [];
-
     const list: Array<{ peerId: string; profile: LobbyPlayerProfile }> = [
       { peerId: this.selfPeerId, profile: this.localProfile },
     ];
     for (const [peerId, profile] of this.remoteProfiles.entries()) {
       list.push({ peerId, profile });
     }
-
     // Room creator ALWAYS sorts first (even across devices with skewed clocks!), then joinedAt, then peerId
     list.sort(
       (a, b) =>
@@ -582,20 +596,58 @@ export class P2PMultiplayerClient {
         a.profile.joinedAt - b.profile.joinedAt ||
         a.peerId.localeCompare(b.peerId),
     );
+    return list;
+  }
 
+  /** Ordered list of currently connected DRIVERS (up to MAX_ONLINE_PLAYERS) */
+  getPlayers(): ConnectedPlayerView[] {
+    const all = this.getAllMembersSorted();
+    if (all.length === 0) return [];
     const waitingHost = this.isWaitingForHost();
+    const hostPeerId = waitingHost ? '' : all[0].peerId;
 
-    return list.slice(0, MAX_ONLINE_PLAYERS).map((item, idx) => ({
-      peerId: item.peerId,
-      slot: idx,
-      isSelf: item.peerId === this.selfPeerId,
-      isHost: !waitingHost && idx === 0,
-      name: item.profile.name,
-      livery: item.profile.livery,
-      ready: item.profile.ready,
-      joinedAt: item.profile.joinedAt,
-      pingMs: item.peerId === this.selfPeerId ? 0 : (this.peerPings.get(item.peerId) ?? null),
-    }));
+    return all
+      .filter((item) => !item.profile.spectator)
+      .slice(0, MAX_ONLINE_PLAYERS)
+      .map((item, idx) => ({
+        peerId: item.peerId,
+        slot: idx,
+        isSelf: item.peerId === this.selfPeerId,
+        isHost: item.peerId === hostPeerId,
+        spectator: false,
+        name: item.profile.name,
+        livery: item.profile.livery,
+        ready: item.profile.ready,
+        joinedAt: item.profile.joinedAt,
+        pingMs: item.peerId === this.selfPeerId ? 0 : (this.peerPings.get(item.peerId) ?? null),
+      }));
+  }
+
+  /** Ordered list of connected Drone Spectators in this room */
+  getSpectators(): ConnectedPlayerView[] {
+    const all = this.getAllMembersSorted();
+    if (all.length === 0) return [];
+    const waitingHost = this.isWaitingForHost();
+    const hostPeerId = waitingHost ? '' : all[0].peerId;
+
+    return all
+      .filter((item) => Boolean(item.profile.spectator))
+      .map((item) => ({
+        peerId: item.peerId,
+        slot: -1,
+        isSelf: item.peerId === this.selfPeerId,
+        isHost: item.peerId === hostPeerId,
+        spectator: true,
+        name: item.profile.name,
+        livery: item.profile.livery,
+        ready: true,
+        joinedAt: item.profile.joinedAt,
+        pingMs: item.peerId === this.selfPeerId ? 0 : (this.peerPings.get(item.peerId) ?? null),
+      }));
+  }
+
+  isSelfSpectator(): boolean {
+    return Boolean(this.localProfile.spectator);
   }
 
   getSettings(): LobbyRoomSettings {
@@ -604,13 +656,13 @@ export class P2PMultiplayerClient {
 
   isHost(): boolean {
     if (this.isWaitingForHost()) return false;
-    const players = this.getPlayers();
-    return players.length > 0 && players[0].isSelf;
+    const all = this.getAllMembersSorted();
+    return all.length > 0 && all[0].peerId === this.selfPeerId;
   }
 
   getSelfSlot(): number {
     const players = this.getPlayers();
-    return players.find((p) => p.isSelf)?.slot ?? 0;
+    return players.find((p) => p.isSelf)?.slot ?? -1;
   }
 
   getAveragePingMs(): number | null {
@@ -622,6 +674,21 @@ export class P2PMultiplayerClient {
   setReady(ready: boolean): void {
     this.localProfile = { ...this.localProfile, ready };
     this.sendHello(true);
+    this.callbacks.onLobbyChange();
+  }
+
+  setSpectator(spectator: boolean): void {
+    if (!spectator && this.getPlayers().length >= MAX_ONLINE_PLAYERS && this.localProfile.spectator) {
+      return;
+    }
+    this.localProfile = {
+      ...this.localProfile,
+      spectator,
+      ready: spectator ? true : this.localProfile.ready,
+    };
+    this.reconcileLiveryCollision();
+    this.sendHello(true);
+    this.publishPublicAd();
     this.callbacks.onLobbyChange();
   }
 
@@ -647,7 +714,7 @@ export class P2PMultiplayerClient {
     this.callbacks.onLobbyChange();
   }
 
-  /** Build deterministic 4-car grid slot assignments (1..3 humans + AI fill up to 4 cars) */
+  /** Build deterministic 4-car grid slot assignments (drivers + AI fill up to 4 cars; always at least 4 AI if all spectators!) */
   buildRaceAssignments(): RaceSlotAssignment[] {
     const players = this.getPlayers();
     const usedLiveries = new Set<number>(players.map((p) => p.livery));
@@ -658,7 +725,7 @@ export class P2PMultiplayerClient {
       livery: p.livery,
     }));
 
-    if (this.localSettings.aiFill) {
+    if (this.localSettings.aiFill || slots.length === 0) {
       const aiNames = ['CPU LANCIA', 'CPU SUBARU', 'CPU AUDI', 'CPU FORD'];
       for (let s = slots.length; s < 4; s++) {
         let liv = 0;

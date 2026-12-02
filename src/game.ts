@@ -39,7 +39,8 @@ import {
 import { CarTelemetryPacket, NetControlMessage, RaceSlotAssignment } from './net/protocol';
 import { RaceHUD } from './render/raceHud';
 import { GameRenderer, RenderContextState } from './render/renderer';
-import { Renderer3D } from './render3d/renderer3d';
+import { SpectatorHUD } from './render/spectatorHud';
+import { Renderer3D, SpectatorDroneInput } from './render3d/renderer3d';
 import { bakeTrack } from './tracks/trackBaker';
 import { TRACKS } from './tracks/trackDefinitions';
 import {
@@ -69,6 +70,7 @@ import {
 
 const BEST_LAPS_KEY = 'super_rally_sprint_best_laps_v1';
 const DRIVER_NAME_KEY = 'super_rally_sprint_driver_name_v1';
+const RTX_MODE_KEY = 'super_rally_sprint_rtx_v1';
 const STAGE_POINTS = [10, 6, 4, 2];
 const STAGE_BONUS_WRENCHES = [3, 2, 1, 1];
 const UPGRADE_COST = 2;
@@ -82,6 +84,10 @@ const UPGRADE_META: Array<{ key: UpgradeKey; label: string; desc: string }> = [
   { key: 'turbo', label: 'TURBO ACCEL', desc: 'Explosive hairpin exits & quicker crash recovery' },
   { key: 'topSpeed', label: 'TOP SPEED', desc: 'Higher straightaway velocity on tarmac & gravel' },
 ];
+
+function padStage(num: number): string {
+  return String(num).padStart(2, '0');
+}
 
 function escapeHtml(raw: string): string {
   return raw
@@ -105,6 +111,7 @@ export class RallyGame {
   private readonly renderer: GameRenderer;
   private readonly renderer3d: Renderer3D;
   private readonly raceHud: RaceHUD;
+  private readonly spectatorHud: SpectatorHUD;
   private readonly particles: ParticleSystem;
   private readonly sound: SoundEngine;
   private readonly input: InputManager;
@@ -114,6 +121,8 @@ export class RallyGame {
 
   private driverName = 'Driver';
   private onlineLocalSlot = 0;
+  private onlineIsSpectator = false;
+  private pendingSpectateJoin = false;
   private onlineRaceId = 0;
   private lastNetSendMs = 0;
   private readonly lastBumpSendMs = new Map<string, number>();
@@ -139,8 +148,17 @@ export class RallyGame {
 
   private phase: GamePhase = 'title';
   private droneShowcase = false;
+  private spectatorAutoPilot = false;
+  private spectatorTrackCarId = -1;
+  private spectatorDragging = false;
+  private spectatorLastX = 0;
+  private spectatorLastY = 0;
+  private spectatorYawDelta = 0;
+  private spectatorPitchDelta = 0;
+  private spectatorWheelAscend = 0;
   private mode: GameMode = 'championship';
   private cameraMode: CameraMode = 'chase3d';
+  private rtxEnabled = false;
   private playerCount: PlayerCount = 1;
   private selectedStageIdx = 0;
   private currentStageIdx = 0;
@@ -174,14 +192,72 @@ export class RallyGame {
     this.renderer = new GameRenderer(canvas);
     this.renderer3d = new Renderer3D(glCanvas);
     this.raceHud = new RaceHUD();
+    this.spectatorHud = new SpectatorHUD();
     this.particles = new ParticleSystem();
     this.sound = new SoundEngine();
     this.input = new InputManager((code) => this.handleGlobalKey(code));
 
-    // Smooth mouse-wheel 3D zoom-out <-> zoom-in between Chase Cam & 3D Overview!
+    // Spectator Drone mouse drag, double-click Free-Look pointer lock, and scroll altitude!
+    window.addEventListener('pointerdown', (e: PointerEvent) => {
+      if (!this.isSpectatingRace() || e.button !== 0) return;
+      const tgt = e.target as HTMLElement | null;
+      if (tgt?.closest('button, .spec-stage-card, .hud-actions')) return;
+      this.spectatorDragging = true;
+      this.spectatorLastX = e.clientX;
+      this.spectatorLastY = e.clientY;
+    });
+    window.addEventListener('pointermove', (e: PointerEvent) => {
+      if (!this.isSpectatingRace()) return;
+      if (document.pointerLockElement === this.glCanvas) {
+        this.spectatorYawDelta += e.movementX * 0.0024;
+        this.spectatorPitchDelta -= e.movementY * 0.0024;
+        if (Math.abs(e.movementX) + Math.abs(e.movementY) > 4) {
+          this.spectatorTrackCarId = -1;
+          this.spectatorAutoPilot = false;
+        }
+        return;
+      }
+      if (!this.spectatorDragging) return;
+      const dx = e.clientX - this.spectatorLastX;
+      const dy = e.clientY - this.spectatorLastY;
+      this.spectatorLastX = e.clientX;
+      this.spectatorLastY = e.clientY;
+      this.spectatorYawDelta += dx * 0.0034;
+      this.spectatorPitchDelta -= dy * 0.0034;
+      if (Math.abs(dx) + Math.abs(dy) > 3) {
+        this.spectatorTrackCarId = -1;
+        this.spectatorAutoPilot = false;
+      }
+    });
+    window.addEventListener('pointerup', () => {
+      this.spectatorDragging = false;
+    });
+    window.addEventListener('blur', () => {
+      this.spectatorDragging = false;
+    });
+    document.addEventListener('pointerlockchange', () => {
+      if (this.isSpectatingRace()) {
+        this.spectatorHud.syncButtons(
+          this.spectatorAutoPilot,
+          document.pointerLockElement === this.glCanvas,
+          this.sound.muted,
+        );
+      }
+    });
+    this.glCanvas.addEventListener('dblclick', () => {
+      if (!this.isSpectatingRace()) return;
+      this.toggleSpectatorPointerLock();
+    });
+
+    // Smooth mouse-wheel 3D zoom-out <-> zoom-in (or Spectator Drone altitude control!)
     window.addEventListener(
       'wheel',
       (e: WheelEvent) => {
+        if (this.isSpectatingRace()) {
+          e.preventDefault();
+          this.spectatorWheelAscend = Math.max(-1.6, Math.min(1.6, this.spectatorWheelAscend - Math.sign(e.deltaY) * 0.85));
+          return;
+        }
         if (this.cameraMode === 'retro2d') return;
         if (this.phase !== 'racing' && this.phase !== 'countdown' && this.phase !== 'stage_intro') return;
         e.preventDefault();
@@ -202,6 +278,7 @@ export class RallyGame {
 
     this.loadBestLaps();
     this.loadDriverName();
+    this.loadRtxPref();
     this.net = new P2PMultiplayerClient({
       onLobbyChange: () => {
         if (this.phase === 'online_lobby') {
@@ -209,6 +286,18 @@ export class RallyGame {
           if (this.net.status === 'connected' && settings.stageIdx !== this.selectedStageIdx) {
             this.selectedStageIdx = settings.stageIdx;
             this.setupStage(this.selectedStageIdx, true);
+          }
+          // If a friend clicked "Spectate" on an already-running online race, launch right into the live Drone!
+          if (
+            this.net.status === 'connected' &&
+            this.pendingSpectateJoin &&
+            settings.inRace &&
+            settings.activeSlots &&
+            settings.activeSlots.length > 0
+          ) {
+            this.pendingSpectateJoin = false;
+            this.launchOnlineRace(settings.raceId, settings.stageIdx, settings.activeSlots, true);
+            return;
           }
           this.refreshOnlineLobbyUI();
         }
@@ -233,11 +322,13 @@ export class RallyGame {
     window.addEventListener('pointerdown', () => this.sound.unlock(), { passive: true });
     window.addEventListener('keydown', () => this.sound.unlock(), { passive: true });
 
-    // Check for deep-link invite URL (?room=WRC7) -> jump straight into Online Lobby!
-    const roomParam = new URLSearchParams(window.location.search).get('room');
+    // Check for deep-link invite URL (?room=WRC7 or ?room=WRC7&spectate=1) -> jump straight into Online Lobby!
+    const urlParams = new URLSearchParams(window.location.search);
+    const roomParam = urlParams.get('room');
+    const spectateParam = urlParams.get('spectate') === '1';
     const cleanInvite = roomParam ? sanitizeRoomCode(roomParam) : '';
     if (cleanInvite.length >= 3) {
-      this.openOnlineLobby(cleanInvite);
+      this.openOnlineLobby(cleanInvite, spectateParam);
     } else {
       // Start in live attract mode on Stage 0!
       this.enterTitle();
@@ -266,6 +357,53 @@ export class RallyGame {
       localStorage.setItem(DRIVER_NAME_KEY, clean);
     } catch {
       // ignore storage errors
+    }
+  }
+
+  private loadRtxPref(): void {
+    try {
+      const saved = localStorage.getItem(RTX_MODE_KEY);
+      if (saved === '1') {
+        this.rtxEnabled = true;
+        this.renderer3d.setRtxMode(true);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  private toggleRtxMode(): void {
+    this.rtxEnabled = !this.rtxEnabled;
+    this.renderer3d.setRtxMode(this.rtxEnabled);
+    try {
+      localStorage.setItem(RTX_MODE_KEY, this.rtxEnabled ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+    if (this.phase === 'racing') {
+      if (this.isSpectatingRace()) {
+        this.spectatorHud.syncButtons(
+          this.spectatorAutoPilot,
+          document.pointerLockElement === this.glCanvas,
+          this.sound.muted,
+          this.rtxEnabled,
+        );
+      } else {
+        this.raceHud.syncButtons(this.cameraMode, this.sound.muted, this.rtxEnabled);
+      }
+      this.showSportsBanner(
+        'GPU RENDERING PIPELINE',
+        this.rtxEnabled ? 'INSANE RTX GRAPHICS ON!' : 'STANDARD GRAPHICS',
+        this.rtxEnabled
+          ? '4K Shadows · Live Cube Reflections · GTAO · HDR Bloom & God-Rays'
+          : 'Switched back to standard high-FPS renderer',
+        this.rtxEnabled ? '✨' : '⚡',
+        this.rtxEnabled ? '#34d399' : '#94a3b8',
+        this.rtxEnabled ? 'hit' : 'deploy',
+        2.3,
+      );
+    } else {
+      this.renderOverlay();
     }
   }
 
@@ -566,8 +704,19 @@ export class RallyGame {
     this.renderer3d.resetCameraSnap(this.cameraMode === 'overhead3d' ? 1 : 0);
   }
 
+  private isSpectatingRace(): boolean {
+    return (
+      this.phase === 'racing' &&
+      (this.mode === 'spectator' || (this.mode === 'online' && this.onlineIsSpectator))
+    );
+  }
+
   private syncCameraVisibility(): void {
-    const show3D = (this.phase === 'title' && this.droneShowcase) || this.cameraMode !== 'retro2d';
+    const show3D =
+      this.phase === 'title' ||
+      this.mode === 'spectator' ||
+      (this.mode === 'online' && this.onlineIsSpectator) ||
+      this.cameraMode !== 'retro2d';
     this.glCanvas.style.display = show3D ? 'block' : 'none';
   }
 
@@ -620,6 +769,11 @@ export class RallyGame {
   }
 
   private enterTitle(): void {
+    if (document.pointerLockElement === this.glCanvas) {
+      document.exitPointerLock?.();
+    }
+    this.spectatorDragging = false;
+    this.spectatorHud.unmount();
     if (this.net.status !== 'idle') {
       void this.net.leaveRoom();
     }
@@ -629,14 +783,17 @@ export class RallyGame {
     this.droneShowcase = false;
     this.mode = 'championship';
     this.onlineLocalSlot = 0;
+    this.onlineIsSpectator = false;
+    this.pendingSpectateJoin = false;
     this.syncCameraVisibility();
     this.sound.updateDrivingAudio(false, 0, 0, SurfaceType.Tarmac, false);
     this.sound.setMenuMusic(true);
     this.setupStage(this.selectedStageIdx, true);
+    this.renderer3d.startDroneFlyover(false);
     this.renderOverlay();
   }
 
-  private openOnlineLobby(autoJoinCode?: string): void {
+  private openOnlineLobby(autoJoinCode?: string, asSpectator = false): void {
     this.sound.unlock();
     this.phase = 'online_lobby';
     this.droneShowcase = false;
@@ -653,20 +810,22 @@ export class RallyGame {
 
     if (autoJoinCode) {
       this.lobbyJoinCode = sanitizeRoomCode(autoJoinCode);
-      void this.joinOnlineRoom(this.lobbyJoinCode, false);
+      void this.joinOnlineRoom(this.lobbyJoinCode, false, asSpectator);
     }
   }
 
-  private async joinOnlineRoom(code: string, isCreate: boolean): Promise<void> {
+  private async joinOnlineRoom(code: string, isCreate: boolean, asSpectator = false): Promise<void> {
     const cleanCode = sanitizeRoomCode(code) || generateRoomCode();
     this.lobbyNotice = '';
     this.copyLinkLabel = 'Copy Invite Link';
+    this.pendingSpectateJoin = asSpectator;
     this.setUrlRoomParam(cleanCode);
     await this.net.connectRoom(cleanCode, this.driverName, {
       isCreate,
       isPublic: isCreate ? this.lobbyIsPublic : true,
       stageIdx: this.selectedStageIdx,
       preferredLivery: 0,
+      spectator: asSpectator,
     });
     if (this.phase === 'online_lobby') {
       this.renderOverlay();
@@ -674,10 +833,15 @@ export class RallyGame {
   }
 
   private async leaveOnlineRoom(goToTitle = false): Promise<void> {
+    if (document.pointerLockElement === this.glCanvas) {
+      document.exitPointerLock?.();
+    }
     await this.net.leaveRoom();
     this.setUrlRoomParam(null);
     this.lobbyNotice = '';
     this.onlineLocalSlot = 0;
+    this.onlineIsSpectator = false;
+    this.pendingSpectateJoin = false;
     if (goToTitle) {
       this.enterTitle();
     } else {
@@ -693,7 +857,7 @@ export class RallyGame {
     const settings = this.net.getSettings();
     const nextRaceId = (settings.raceId || 0) + 1;
     const slots = this.net.buildRaceAssignments();
-    this.net.updateRoomSettings({ inRace: true, raceId: nextRaceId });
+    this.net.updateRoomSettings({ inRace: true, raceId: nextRaceId, activeSlots: slots });
     const msg: NetControlMessage = {
       type: 'race_start',
       raceId: nextRaceId,
@@ -702,10 +866,15 @@ export class RallyGame {
       slots,
     };
     this.net.sendControl(msg);
-    this.launchOnlineRace(nextRaceId, settings.stageIdx, slots);
+    this.launchOnlineRace(nextRaceId, settings.stageIdx, slots, false);
   }
 
-  private launchOnlineRace(raceId: number, stageIdx: number, slots: RaceSlotAssignment[]): void {
+  private launchOnlineRace(
+    raceId: number,
+    stageIdx: number,
+    slots: RaceSlotAssignment[],
+    midRaceJoin = false,
+  ): void {
     this.sound.unlock();
     this.mode = 'online';
     this.playerCount = 1;
@@ -717,12 +886,13 @@ export class RallyGame {
 
     const aiSkills = [0.97, 0.96, 0.93, 0.89];
     const selfId = this.net.selfPeerId;
-    this.onlineLocalSlot = 0;
+    this.onlineLocalSlot = -1;
+    this.onlineIsSpectator = false;
 
     this.cars = slots.map((s, idx) => {
       const liv = LIVERIES[s.livery % LIVERIES.length];
-      const isSelf = s.peerId !== null && s.peerId === selfId;
-      const isRemote = s.peerId !== null && s.peerId !== selfId;
+      const isSelf = !midRaceJoin && s.peerId !== null && s.peerId === selfId;
+      const isRemote = s.peerId !== null && !isSelf;
       if (isSelf) {
         this.onlineLocalSlot = idx;
       }
@@ -815,6 +985,24 @@ export class RallyGame {
     });
 
     this.selectedStageIdx = stageIdx;
+    if (this.onlineLocalSlot < 0) {
+      // Launch straight into Live Flyable Multiplayer Spectator Drone!
+      this.onlineIsSpectator = true;
+      this.droneShowcase = false;
+      this.sound.setMenuMusic(false);
+      this.spectatorAutoPilot = false;
+      this.spectatorTrackCarId = -1;
+      this.spectatorDragging = false;
+      this.spectatorYawDelta = 0;
+      this.spectatorPitchDelta = 0;
+      this.spectatorWheelAscend = 0;
+      this.setupStage(stageIdx, false);
+      this.syncCameraVisibility();
+      this.renderer3d.initSpectatorDrone(this.track, false);
+      this.phase = 'racing';
+      this.renderOverlay();
+      return;
+    }
     this.startStage(stageIdx);
   }
 
@@ -839,12 +1027,7 @@ export class RallyGame {
 
     if (msg.type === 'return_lobby') {
       if (this.mode === 'online' && this.net.status === 'connected') {
-        this.net.setReady(false);
-        this.phase = 'online_lobby';
-        this.sound.updateDrivingAudio(false, 0, 0, SurfaceType.Tarmac, false);
-        this.sound.setMenuMusic(true);
-        this.setupStage(this.selectedStageIdx, true);
-        this.renderOverlay();
+        this.returnToOnlineLobby();
       }
       return;
     }
@@ -954,8 +1137,72 @@ export class RallyGame {
     this.syncCameraVisibility();
     if (active) {
       this.sound.unlock();
-      this.renderer3d.startDroneFlyover();
+      // Preserve live drone pose so clicking outside reveals full view seamlessly without jumping!
+      this.renderer3d.startDroneFlyover(true);
     }
+    this.renderOverlay();
+  }
+
+  private toggleSpectatorPointerLock(): void {
+    if (document.pointerLockElement === this.glCanvas) {
+      document.exitPointerLock?.();
+    } else {
+      this.glCanvas.requestPointerLock?.();
+    }
+  }
+
+  private startSpectatorMode(stageIdx: number, inheritCurrentDrone = false): void {
+    this.sound.unlock();
+    this.sound.setMenuMusic(false);
+    this.droneShowcase = false;
+    this.mode = 'spectator';
+    this.selectedStageIdx = stageIdx;
+    this.spectatorAutoPilot = false;
+    this.spectatorTrackCarId = -1;
+    this.spectatorDragging = false;
+    this.spectatorYawDelta = 0;
+    this.spectatorPitchDelta = 0;
+    this.spectatorWheelAscend = 0;
+    this.cars = this.createFreshCars(true, false);
+    this.setupStage(stageIdx, false);
+    this.syncCameraVisibility();
+    this.renderer3d.initSpectatorDrone(this.track, inheritCurrentDrone);
+    this.phase = 'racing';
+    this.renderOverlay();
+  }
+
+  private selectSpectatorTrackCar(carId: number): void {
+    if (!this.isSpectatingRace()) return;
+    if (this.spectatorTrackCarId === carId) {
+      this.spectatorTrackCarId = -1;
+    } else {
+      const car = this.cars[carId];
+      if (!car) return;
+      this.spectatorTrackCarId = carId;
+      if (!this.spectatorAutoPilot) {
+        this.renderer3d.swoopSpectatorToCar(car, this.track);
+      }
+    }
+    this.spectatorHud.syncButtons(
+      this.spectatorAutoPilot,
+      document.pointerLockElement === this.glCanvas,
+      this.sound.muted,
+    );
+  }
+
+  private returnToOnlineLobby(): void {
+    if (document.pointerLockElement === this.glCanvas) {
+      document.exitPointerLock?.();
+    }
+    this.spectatorDragging = false;
+    this.spectatorHud.unmount();
+    this.onlineIsSpectator = false;
+    this.pendingSpectateJoin = false;
+    this.net.setReady(this.net.isSelfSpectator());
+    this.phase = 'online_lobby';
+    this.sound.updateDrivingAudio(false, 0, 0, SurfaceType.Tarmac, false);
+    this.sound.setMenuMusic(true);
+    this.setupStage(this.selectedStageIdx, true);
     this.renderOverlay();
   }
 
@@ -986,22 +1233,87 @@ export class RallyGame {
       if (code === 'ArrowRight' || code === 'KeyD') {
         this.selectedStageIdx = (this.selectedStageIdx + 1) % TRACKS.length;
         this.setupStage(this.selectedStageIdx, true);
-        this.renderer3d.startDroneFlyover();
+        this.renderer3d.startDroneFlyover(false);
         this.renderOverlay();
         return;
       }
       if (code === 'ArrowLeft' || code === 'KeyA') {
         this.selectedStageIdx = (this.selectedStageIdx - 1 + TRACKS.length) % TRACKS.length;
         this.setupStage(this.selectedStageIdx, true);
-        this.renderer3d.startDroneFlyover();
+        this.renderer3d.startDroneFlyover(false);
         this.renderOverlay();
         return;
       }
     }
-    if (code === 'KeyM') {
+
+    // Spectator Drone Mode dedicated flight & broadcast hotkeys (Online Multiplayer & Offline)!
+    if (this.isSpectatingRace()) {
+      if (code === 'KeyP') {
+        this.spectatorAutoPilot = !this.spectatorAutoPilot;
+        this.spectatorHud.syncButtons(
+          this.spectatorAutoPilot,
+          document.pointerLockElement === this.glCanvas,
+          this.sound.muted,
+        );
+        return;
+      }
+      if (code === 'KeyF' || code === 'Digit0') {
+        this.spectatorTrackCarId = -1;
+        this.spectatorAutoPilot = false;
+        this.spectatorHud.syncButtons(false, document.pointerLockElement === this.glCanvas, this.sound.muted);
+        return;
+      }
+      if (code === 'Digit1' || code === 'Digit2' || code === 'Digit3' || code === 'Digit4') {
+        const idx = Number(code.slice(-1)) - 1;
+        this.selectSpectatorTrackCar(idx);
+        return;
+      }
+      if (this.mode === 'spectator' && code === 'BracketRight') {
+        this.startSpectatorMode((this.currentStageIdx + 1) % TRACKS.length, false);
+        return;
+      }
+      if (this.mode === 'spectator' && code === 'BracketLeft') {
+        this.startSpectatorMode((this.currentStageIdx - 1 + TRACKS.length) % TRACKS.length, false);
+        return;
+      }
+      if (this.mode === 'spectator' && code === 'KeyR') {
+        this.startSpectatorMode(this.currentStageIdx, true);
+        return;
+      }
+      if (code === 'KeyG') {
+        this.toggleRtxMode();
+        return;
+      }
+      if (code === 'KeyM') {
+        this.sound.toggleMute();
+        this.spectatorHud.syncButtons(
+          this.spectatorAutoPilot,
+          document.pointerLockElement === this.glCanvas,
+          this.sound.muted,
+          this.rtxEnabled,
+        );
+        return;
+      }
+      if (code === 'Escape') {
+        if (document.pointerLockElement === this.glCanvas) {
+          document.exitPointerLock?.();
+          return;
+        }
+        if (this.mode === 'online' && this.net.status === 'connected') {
+          this.returnToOnlineLobby();
+        } else {
+          this.enterTitle();
+        }
+        return;
+      }
+      return;
+    }
+    if (code === 'KeyG') {
+      this.toggleRtxMode();
+    } else if (code === 'KeyM') {
       this.sound.toggleMute();
       if (this.phase === 'racing') {
-        this.raceHud.syncButtons(this.cameraMode, this.sound.muted);
+        this.raceHud.syncButtons(this.cameraMode, this.sound.muted, this.rtxEnabled);
       } else {
         this.renderOverlay();
       }
@@ -1034,10 +1346,15 @@ export class RallyGame {
   }
 
   private finishStage(): void {
+    if (document.pointerLockElement === this.glCanvas) {
+      document.exitPointerLock?.();
+    }
+    this.spectatorDragging = false;
+    this.spectatorHud.unmount();
     this.phase = 'stage_results';
     this.sound.updateDrivingAudio(false, 0, 0, SurfaceType.Tarmac, false);
     if (this.mode === 'online' && this.net.isHost()) {
-      this.net.updateRoomSettings({ inRace: false });
+      this.net.updateRoomSettings({ inRace: false, activeSlots: undefined });
     }
 
     // Rank all 4 cars (finished cars by finishTime, unfinished by totalProgress)
@@ -1549,7 +1866,7 @@ export class RallyGame {
           );
         }
       } else if (victim && attacker) {
-        // RIVAL-ON-RIVAL ACTION IN THE LIVE BROADCAST FEED!
+        // RIVAL-ON-RIVAL ACTION IN THE LIVE BROADCAST FEED (plus full sports commentary in Spectator Mode!)
         const msg = ph.blocked
           ? `${victim.name}'s Shield blocked ${attacker.name}'s ${def.shortName}`
           : ph.kind === 'oil_drop'
@@ -1562,6 +1879,31 @@ export class RallyGame {
                   ? `${attacker.name} froze ${victim.name}!`
                   : `${attacker.name} hit ${victim.name} with ${def.shortName}!`;
         this.pushBroadcastFeed(ph.blocked ? '🛡️' : def.icon, msg, ph.blocked ? '#67e8f9' : def.color, 'info', 3.8);
+
+        if (this.isSpectatingRace()) {
+          this.sound.playPowerUpHit(ph.kind, ph.blocked);
+          const specCue: AnnouncerCue = ph.blocked
+            ? 'shield_blocked'
+            : ph.kind === 'oil_drop'
+              ? 'oil_hit'
+              : ph.kind === 'rocket'
+                ? 'rocket_hit'
+                : ph.kind === 'mine'
+                  ? 'mine_hit'
+                  : ph.kind === 'ice_freeze'
+                    ? 'freeze_hit'
+                    : 'wipeout';
+          this.sound.playAnnouncer(specCue);
+          this.showSportsBanner(
+            ph.blocked ? 'DEFENSE' : 'LIVE TRACK ACTION',
+            ph.blocked ? 'SHIELD BLOCKED!' : `${def.shortName} HIT!`,
+            msg,
+            ph.blocked ? '🛡️' : def.icon,
+            ph.blocked ? '#67e8f9' : def.color,
+            ph.blocked ? 'shield' : 'deploy',
+            2.1,
+          );
+        }
       }
     }
 
@@ -1584,6 +1926,19 @@ export class RallyGame {
         this.pushBroadcastFeed('🛸', 'You drifted off-track & lost Anti-Gravity!', '#ff453a', 'danger');
       } else if (car) {
         this.pushBroadcastFeed('🛸', `${car.name} lost Anti-Gravity off-track!`, '#22d3ee', 'info', 3.6);
+        if (this.isSpectatingRace()) {
+          this.sound.playAntiGravDrop();
+          this.sound.playAnnouncer('antigrav_lost');
+          this.showSportsBanner(
+            'ANTI-GRAVITY CUTOUT',
+            'OFF-TRACK DROP!',
+            `${car.name} drifted outside the road and plummeted!`,
+            '🛸',
+            '#22d3ee',
+            'danger',
+            2.1,
+          );
+        }
       }
     }
   }
@@ -1769,13 +2124,15 @@ export class RallyGame {
         this.shakeAmount = Math.max(this.shakeAmount, events.screenShake);
       }
 
-      // Broadcast 20Hz binary telemetry over WebRTC for our local car (+ AI cars if Host!)
+      // Broadcast 20Hz binary telemetry over WSS for our local car (+ AI cars if Host!)
       if (isOnline && nowPerf - this.lastNetSendMs >= 50) {
         this.lastNetSendMs = nowPerf;
         const simMs = this.raceTime * 1000;
-        const localCar = this.cars[this.onlineLocalSlot];
-        if (localCar) {
-          this.net.sendCarTelemetry(localCar, this.onlineLocalSlot, simMs);
+        if (this.onlineLocalSlot >= 0) {
+          const localCar = this.cars[this.onlineLocalSlot];
+          if (localCar) {
+            this.net.sendCarTelemetry(localCar, this.onlineLocalSlot, simMs);
+          }
         }
         if (isOnlineHost) {
           for (let i = 0; i < this.cars.length; i++) {
@@ -1928,42 +2285,85 @@ export class RallyGame {
         } else if (!isTimeTrial) {
           // AI or non-local car completed a lap — check if THEY set a new lap record!
           this.announceLapRecordIfBeaten(car, lap.lapTime);
+          if (this.isSpectatingRace() && !lap.finished && lap.carId === this.currentLeaderId) {
+            randomizePowerUpBoxesForNewLap(this.powerUpBoxes, this.track, this.cars);
+            if (lap.lap === TOTAL_LAPS) {
+              this.sound.playAnnouncer('final_lap');
+              this.pushBroadcastFeed('🏁', 'FINAL LAP! Mystery Boxes reshuffled!', '#facc15', 'info', 4.6);
+            }
+          }
         }
         if (lap.finished) {
           this.finishCounter += 1;
+          if (this.isSpectatingRace() && this.finishCounter === 1 && car) {
+            this.sound.playLap(true);
+            const col = this.getCarColorMeta(car);
+            this.showSportsBanner(
+              'CHECKERED FLAG',
+              `${col.label.toUpperCase()} CAR WINS!`,
+              `${car.name} takes the heat in ${formatTime(car.finishTime || this.raceTime)}!`,
+              '🏆',
+              col.hex,
+              'hype',
+              4.0,
+            );
+          }
         }
       }
 
       // Live "[Color] car takes the lead!" sports commentary whenever ANY car moves into 1st place!
       this.checkLeadChangeCommentary();
 
-      // Continuous driving audio driven by local player car with live throttle, 2WD rear-wheel contact & turbo state!
-      const p1 = this.cars.find((c) => c.playerSlot === 0);
-      if (p1 && p1.crashTimer <= 0 && p1.respawnTimer <= 0) {
-        const spd = Math.hypot(p1.vx, p1.vy);
-        this.sound.updateDrivingAudio(
-          true,
-          spd,
-          p1.driftIntensity,
-          p1.currentSurface,
-          p1.z > 0.8,
-          p1.boosting,
-          p1.suspension.throttleActive,
-          p1.suspension.rearGrounded,
-        );
+      // Continuous driving audio driven by local player car (or proximity rally roar in Spectator Drone Mode!)
+      if (this.isSpectatingRace()) {
+        const tel = this.renderer3d.getSpectatorTelemetry();
+        const prox = Math.max(0, 1 - tel.nearestCarDist / 165);
+        if (prox > 0.05) {
+          this.sound.updateDrivingAudio(
+            true,
+            tel.nearestCarSpeed * prox,
+            0,
+            SurfaceType.Gravel,
+            false,
+            false,
+            prox > 0.35,
+            true,
+          );
+        } else {
+          this.sound.updateDrivingAudio(false, 0, 0, SurfaceType.Tarmac, false, false, false, true);
+        }
       } else {
-        this.sound.updateDrivingAudio(false, 0, 0, SurfaceType.Tarmac, false, false, false, true);
+        const p1 = this.cars.find((c) => c.playerSlot === 0);
+        if (p1 && p1.crashTimer <= 0 && p1.respawnTimer <= 0) {
+          const spd = Math.hypot(p1.vx, p1.vy);
+          this.sound.updateDrivingAudio(
+            true,
+            spd,
+            p1.driftIntensity,
+            p1.currentSurface,
+            p1.z > 0.8,
+            p1.boosting,
+            p1.suspension.throttleActive,
+            p1.suspension.rearGrounded,
+          );
+        } else {
+          this.sound.updateDrivingAudio(false, 0, 0, SurfaceType.Tarmac, false, false, false, true);
+        }
       }
 
-      // End stage once all human players finish (or after 12s grace once local player finishes online)
-      if (!isTimeTrial) {
+      // End stage once all human players finish (or all cars finish in an all-AI online spectator heat!)
+      if (!isTimeTrial && this.mode !== 'spectator') {
+        const p1 = this.cars.find((c) => c.playerSlot === 0);
         const humans = this.cars.filter((c) => c.isHuman);
-        const allHumansFinished = humans.length > 0 && humans.every((c) => c.finished);
+        const allHumansFinished =
+          humans.length > 0
+            ? humans.every((c) => c.finished)
+            : isOnline && this.cars.length > 0 && this.cars.every((c) => c.finished);
         const localFinished = Boolean(p1?.finished);
         if (isOnline && localFinished && !allHumansFinished) {
           this.onlineFinishWait += dt;
         }
-        if (allHumansFinished || (isOnline && this.onlineFinishWait >= 12.0)) {
+        if (allHumansFinished || (isOnline && !this.onlineIsSpectator && this.onlineFinishWait >= 12.0)) {
           this.postFinishTimer += dt;
           if (this.postFinishTimer >= 1.35) {
             this.finishStage();
@@ -2031,20 +2431,55 @@ export class RallyGame {
       onlinePingMs: this.mode === 'online' ? this.net.getAveragePingMs() : null,
     };
 
-    if (this.phase === 'title' || this.phase === 'online_lobby') {
-      if (this.droneShowcase || this.cameraMode !== 'retro2d') {
+    if (this.phase === 'title') {
+      // Title screen ALWAYS runs the live 3D cinematic Drone Flyover!
+      this.renderer3d.render(
+        renderState,
+        this.cameraMode,
+        this.playerCount,
+        rawDt || FIXED_DT,
+        true,
+        true,
+      );
+      this.renderer.clearHUD();
+    } else if (this.phase === 'online_lobby') {
+      if (this.cameraMode !== 'retro2d') {
         this.renderer3d.render(
           renderState,
           this.cameraMode,
           this.playerCount,
           rawDt || FIXED_DT,
-          this.droneShowcase,
+          true,
           true,
         );
         this.renderer.clearHUD();
       } else {
         this.renderer.render(renderState);
       }
+    } else if (this.isSpectatingRace()) {
+      const frameDt = rawDt || FIXED_DT;
+      const ctrl = this.input.getDroneControls();
+      const ascendCombined = Math.max(-1, Math.min(1, ctrl.ascend + this.spectatorWheelAscend));
+      this.spectatorWheelAscend *= Math.exp(-9 * frameDt);
+      if (Math.abs(this.spectatorWheelAscend) < 0.02) this.spectatorWheelAscend = 0;
+
+      const specIn: SpectatorDroneInput = {
+        forward: ctrl.forward,
+        strafe: ctrl.strafe,
+        ascend: ascendCombined,
+        yawDelta: this.spectatorYawDelta + ctrl.yawRate * frameDt,
+        pitchDelta: this.spectatorPitchDelta + ctrl.pitchRate * frameDt,
+        boost: ctrl.boost,
+        autoPilot: this.spectatorAutoPilot,
+        trackCarId: this.spectatorTrackCarId,
+      };
+      this.spectatorYawDelta = 0;
+      this.spectatorPitchDelta = 0;
+
+      this.renderer3d.render(renderState, 'chase3d', 1, frameDt, true, true, specIn);
+      this.renderer.clearHUD();
+      this.spectatorHud.update(renderState, this.renderer3d.getSpectatorTelemetry());
+      this.spectatorHud.updateNameplates(this.renderer3d.getProjectedNameplates());
     } else if (this.cameraMode === 'retro2d') {
       this.renderer.render(renderState);
       if (this.phase === 'racing') {
@@ -2079,6 +2514,60 @@ export class RallyGame {
     if (this.phase === 'racing') {
       el.classList.remove('interactive', 'title-backdrop', 'drone-backdrop');
       el.onclick = null;
+      if (this.isSpectatingRace()) {
+        const isOnlineSpec = this.mode === 'online';
+        this.raceHud.unmount();
+        this.spectatorHud.mount(
+          el,
+          this.currentStageIdx,
+          this.track.def.name,
+          this.spectatorAutoPilot,
+          document.pointerLockElement === this.glCanvas,
+          this.sound.muted,
+          {
+            onPrevStage: () => {
+              if (!isOnlineSpec) this.startSpectatorMode((this.currentStageIdx - 1 + TRACKS.length) % TRACKS.length, false);
+            },
+            onNextStage: () => {
+              if (!isOnlineSpec) this.startSpectatorMode((this.currentStageIdx + 1) % TRACKS.length, false);
+            },
+            onToggleAutoPilot: () => {
+              this.spectatorAutoPilot = !this.spectatorAutoPilot;
+              this.spectatorHud.syncButtons(
+                this.spectatorAutoPilot,
+                document.pointerLockElement === this.glCanvas,
+                this.sound.muted,
+              );
+            },
+            onTogglePointerLock: () => this.toggleSpectatorPointerLock(),
+            onSelectTrackCar: (carId) => this.selectSpectatorTrackCar(carId),
+            onToggleRtx: () => this.toggleRtxMode(),
+            onToggleMute: () => {
+              this.sound.toggleMute();
+              this.spectatorHud.syncButtons(
+                this.spectatorAutoPilot,
+                document.pointerLockElement === this.glCanvas,
+                this.sound.muted,
+                this.rtxEnabled,
+              );
+            },
+            onRestartRace: () => {
+              if (!isOnlineSpec) this.startSpectatorMode(this.currentStageIdx, true);
+            },
+            onMenu: () => {
+              if (isOnlineSpec && this.net.status === 'connected') {
+                this.returnToOnlineLobby();
+              } else {
+                this.enterTitle();
+              }
+            },
+          },
+          isOnlineSpec,
+          this.rtxEnabled,
+        );
+        return;
+      }
+      this.spectatorHud.unmount();
       this.raceHud.mount(
         el,
         this.playerCount,
@@ -2092,9 +2581,10 @@ export class RallyGame {
             this.selectedStageIdx = nextIdx;
             this.startStage(nextIdx);
           },
+          onToggleRtx: () => this.toggleRtxMode(),
           onToggleMute: () => {
             this.sound.toggleMute();
-            this.raceHud.syncButtons(this.cameraMode, this.sound.muted);
+            this.raceHud.syncButtons(this.cameraMode, this.sound.muted, this.rtxEnabled);
           },
           onRestart: () => {
             if (this.mode === 'online') {
@@ -2116,6 +2606,7 @@ export class RallyGame {
             }
           },
         },
+        this.rtxEnabled,
       );
       return;
     }
@@ -2128,7 +2619,7 @@ export class RallyGame {
       const prefix =
         this.mode === 'timetrial'
           ? 'Time Trial · Solo Practice'
-          : `Stage 0${this.currentStageIdx + 1} / 0${TRACKS.length}`;
+          : `Stage ${padStage(this.currentStageIdx + 1)} / ${padStage(TRACKS.length)}`;
       el.innerHTML = `
         <div class="banner-toast">
           <div class="banner-eyebrow">${prefix}</div>
@@ -2164,8 +2655,10 @@ export class RallyGame {
         <div class="drone-bar">
           <button class="mini-btn" id="btn-drone-prev" title="Previous Stage (←)">&#8592;</button>
           <span class="pulse-dot"></span>
-          <span class="drone-title">Drone Cam &middot; 0${this.selectedStageIdx + 1} ${this.track.def.name}</span>
+          <span class="drone-title">Drone Cam &middot; ${padStage(this.selectedStageIdx + 1)} ${this.track.def.name}</span>
           <button class="mini-btn" id="btn-drone-next" title="Next Stage (→)">&#8594;</button>
+          <button class="mini-btn ${this.rtxEnabled ? 'rtx-active' : ''}" id="btn-drone-rtx" title="Toggle Insane GPU Ray-Tracing Graphics (G)">${this.rtxEnabled ? '✨ RTX ON' : 'RTX'}</button>
+          <button class="mini-btn spec-active-btn" id="btn-drone-spectate" title="Take Manual Control of the Drone">Fly Drone</button>
           <button class="mini-btn drone-back" id="btn-drone-menu">Return to Menu</button>
         </div>
       `;
@@ -2178,15 +2671,23 @@ export class RallyGame {
         e.stopPropagation();
         this.selectedStageIdx = (this.selectedStageIdx - 1 + TRACKS.length) % TRACKS.length;
         this.setupStage(this.selectedStageIdx, true);
-        this.renderer3d.startDroneFlyover();
+        this.renderer3d.startDroneFlyover(false);
         this.renderOverlay();
       });
       el.querySelector('#btn-drone-next')?.addEventListener('click', (e) => {
         e.stopPropagation();
         this.selectedStageIdx = (this.selectedStageIdx + 1) % TRACKS.length;
         this.setupStage(this.selectedStageIdx, true);
-        this.renderer3d.startDroneFlyover();
+        this.renderer3d.startDroneFlyover(false);
         this.renderOverlay();
+      });
+      el.querySelector('#btn-drone-rtx')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.toggleRtxMode();
+      });
+      el.querySelector('#btn-drone-spectate')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.startSpectatorMode(this.selectedStageIdx, true);
       });
       el.querySelector('#btn-drone-menu')?.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -2206,7 +2707,7 @@ export class RallyGame {
       const stageChips = TRACKS.map(
         (t, idx) => `
           <button class="stage-chip ${idx === this.selectedStageIdx ? 'selected' : ''}" data-stage="${idx}">
-            <span class="stage-chip-num">0${idx + 1}</span>
+            <span class="stage-chip-num">${padStage(idx + 1)}</span>
             <span class="stage-chip-name">${t.name}</span>
           </button>
         `,
@@ -2225,7 +2726,7 @@ export class RallyGame {
               <button class="nav-cta primary" id="btn-championship">
                 <span class="nav-cta-text">
                   <span class="nav-cta-title">Championship</span>
-                  <span class="nav-cta-desc">6-stage tour &middot; Service Park upgrades</span>
+                  <span class="nav-cta-desc">${TRACKS.length}-stage world tour &middot; Service Park upgrades</span>
                 </span>
                 <span class="nav-cta-arrow">&#8594;</span>
               </button>
@@ -2249,7 +2750,7 @@ export class RallyGame {
               <button class="nav-cta online-cta" id="btn-online">
                 <span class="nav-cta-text">
                   <span class="nav-cta-title"><span class="online-badge-dot"></span>Online Lobby</span>
-                  <span class="nav-cta-desc">Live Multiplayer &middot; Up to ${MAX_ONLINE_PLAYERS} friends &amp; room codes</span>
+                  <span class="nav-cta-desc">Race friends or fly Drone Spectator in live rooms</span>
                 </span>
                 <span class="nav-cta-arrow">&#8594;</span>
               </button>
@@ -2268,6 +2769,11 @@ export class RallyGame {
                 </button>
                 <button class="icon-pill-btn ${this.sound.muted ? 'muted' : ''}" id="btn-title-mute" title="Toggle Audio (M)">
                   ${this.sound.muted ? 'Audio Off' : 'Audio On'}
+                </button>
+              </div>
+              <div class="seg-row">
+                <button class="icon-pill-btn ${this.rtxEnabled ? 'rtx-active' : ''}" style="flex:1;" id="btn-title-rtx" title="Toggle Insane GPU Ray-Tracing: 4K Shadows, GTAO, Live Reflections, HDR Bloom & God-Rays (G)">
+                  ${this.rtxEnabled ? '✨ RTX Graphics: INSANE' : 'Graphics: Standard (Enable RTX)'}
                 </button>
               </div>
             </div>
@@ -2292,13 +2798,13 @@ export class RallyGame {
           <section class="title-right-col">
             <button class="drone-hint-pill" id="btn-drone-launch">
               <span class="pulse-dot"></span>
-              Click track for Drone Flyover
+              Click outside for Full Drone View
             </button>
 
             <div class="stage-strip-wrap">
               <div class="stage-spotlight">
                 <div class="stage-spotlight-left">
-                  <div class="stage-code">Stage 0${this.selectedStageIdx + 1} of 0${TRACKS.length}</div>
+                  <div class="stage-code">Stage ${padStage(this.selectedStageIdx + 1)} of ${padStage(TRACKS.length)}</div>
                   <div class="stage-spotlight-name">${curStage.name}</div>
                   <div class="stage-spotlight-sub">${curStage.subtitle}</div>
                 </div>
@@ -2329,6 +2835,9 @@ export class RallyGame {
         this.sound.toggleMute();
         this.renderOverlay();
       });
+      el.querySelector('#btn-title-rtx')?.addEventListener('click', () => {
+        this.toggleRtxMode();
+      });
       el.querySelector('#btn-championship')?.addEventListener('click', () => {
         this.startNewGame('championship', 0);
       });
@@ -2346,13 +2855,9 @@ export class RallyGame {
         this.setDroneShowcase(true);
       });
       el.onclick = (e: MouseEvent) => {
-        // Clicking anywhere on the open live track outside the dock/stage bar launches Drone Flyover!
+        // Clicking anywhere outside the menu panels reveals the full unobstructed Drone View!
         const target = e.target as HTMLElement | null;
-        if (
-          target === el ||
-          target?.classList.contains('title-screen') ||
-          target?.classList.contains('title-right-col')
-        ) {
+        if (!target?.closest('.title-dock, .stage-strip-wrap, button')) {
           this.setDroneShowcase(true);
         }
       };
@@ -2361,6 +2866,7 @@ export class RallyGame {
           const idx = Number(btn.dataset.stage ?? 0);
           this.selectedStageIdx = idx;
           this.setupStage(idx, true);
+          this.renderer3d.startDroneFlyover(false);
           this.renderOverlay();
         });
       });
@@ -2404,7 +2910,7 @@ export class RallyGame {
               <div class="modal-eyebrow">${
                 this.mode === 'online'
                   ? `Online Room ${escapeHtml(this.net.roomCode)} &middot; ${TOTAL_LAPS} Laps`
-                  : `Stage 0${this.currentStageIdx + 1} Finish &middot; ${TOTAL_LAPS} Laps`
+                  : `Stage ${padStage(this.currentStageIdx + 1)} Finish &middot; ${TOTAL_LAPS} Laps`
               }</div>
               <div class="modal-title">${this.track.def.name}</div>
               <div class="modal-sub">${this.track.def.subtitle}</div>
@@ -2509,14 +3015,14 @@ export class RallyGame {
             <div>
               <div class="modal-eyebrow">Service Park Garage</div>
               <div class="modal-title">Car Setup &amp; Upgrades</div>
-              <div class="modal-sub">Next Stage: 0${this.currentStageIdx + 2} ${nextTrack.name} &mdash; ${nextTrack.subtitle}</div>
+              <div class="modal-sub">Next Stage: ${padStage(this.currentStageIdx + 2)} ${nextTrack.name} &mdash; ${nextTrack.subtitle}</div>
             </div>
             <div class="wrench-chip">${car.name} &middot; ${car.wrenches} Wrenches</div>
           </div>
           ${playerTabs}
           <div class="upgrade-grid">${cards}</div>
           <div class="btn-row">
-            <button class="btn-modern primary" id="btn-next-stage">Start Stage 0${this.currentStageIdx + 2}: ${nextTrack.name} &#8594;</button>
+            <button class="btn-modern primary" id="btn-next-stage">Start Stage ${padStage(this.currentStageIdx + 2)}: ${nextTrack.name} &#8594;</button>
           </div>
         </div>
       `;
@@ -2602,6 +3108,8 @@ export class RallyGame {
       .map((r) => {
         const trackName = TRACKS[r.stageIdx % TRACKS.length]?.name ?? 'Alpine Hairpins';
         const full = r.players >= r.maxPlayers || r.inRace;
+        const specCount = r.spectators ?? 0;
+        const specTxt = specCount > 0 ? ` &middot; ${specCount} Drone${specCount === 1 ? '' : 's'}` : '';
         return `
           <div class="open-room-row">
             <div>
@@ -2609,12 +3117,17 @@ export class RallyGame {
                 ${escapeHtml(r.hostName)}'s Room <span style="color:#7dd3fc; font-family:'Barlow Condensed',sans-serif; letter-spacing:0.1em; margin-left:6px;">${escapeHtml(r.code)}</span>
               </div>
               <div style="font-size:12px; color:var(--text-muted);">
-                ${escapeHtml(trackName)} &middot; ${r.players}/${r.maxPlayers} drivers ${r.inRace ? '&middot; Racing' : '&middot; Open'}
+                ${escapeHtml(trackName)} &middot; ${r.players}/${r.maxPlayers} drivers${specTxt} ${r.inRace ? '&middot; Racing' : '&middot; Open'}
               </div>
             </div>
-            <button class="btn-modern ${full ? '' : 'secondary'}" style="padding:6px 12px; font-size:12px;" data-join-code="${escapeHtml(r.code)}" ${full ? 'disabled' : ''}>
-              ${r.inRace ? 'In Race' : r.players >= r.maxPlayers ? 'Full' : 'Join'}
-            </button>
+            <div style="display:flex; gap:6px; flex-shrink:0;">
+              <button class="btn-modern ${full ? '' : 'secondary'}" style="padding:6px 10px; font-size:12px;" data-join-code="${escapeHtml(r.code)}" ${full ? 'disabled' : ''}>
+                ${r.inRace ? 'In Race' : r.players >= r.maxPlayers ? 'Full' : 'Join'}
+              </button>
+              <button class="btn-modern spec-btn" style="padding:6px 10px; font-size:12px;" data-spectate-code="${escapeHtml(r.code)}" title="Join as Free-Flying Drone Spectator">
+                🛸 Spectate
+              </button>
+            </div>
           </div>
         `;
       })
@@ -2625,7 +3138,13 @@ export class RallyGame {
     root.querySelectorAll<HTMLButtonElement>('[data-join-code]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const code = btn.dataset.joinCode ?? '';
-        if (code) void this.joinOnlineRoom(code, false);
+        if (code) void this.joinOnlineRoom(code, false, false);
+      });
+    });
+    root.querySelectorAll<HTMLButtonElement>('[data-spectate-code]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const code = btn.dataset.spectateCode ?? '';
+        if (code) void this.joinOnlineRoom(code, false, true);
       });
     });
   }
@@ -2677,7 +3196,8 @@ export class RallyGame {
                   placeholder="WRC7"
                   value="${escapeHtml(this.lobbyJoinCode)}"
                 />
-                <button class="btn-modern secondary" id="btn-join-code" style="flex:1;">Join Room</button>
+                <button class="btn-modern secondary" id="btn-join-code" style="flex:1;">Join</button>
+                <button class="btn-modern spec-btn" id="btn-spectate-code" title="Join room as Free-Flying Drone Spectator">🛸 Spectate</button>
               </div>
             </div>
 
@@ -2734,7 +3254,17 @@ export class RallyGame {
           this.renderOverlay();
           return;
         }
-        void this.joinOnlineRoom(code, false);
+        void this.joinOnlineRoom(code, false, false);
+      });
+      el.querySelector('#btn-spectate-code')?.addEventListener('click', () => {
+        if (nameInp) this.saveDriverName(nameInp.value);
+        const code = sanitizeRoomCode(codeInp?.value ?? this.lobbyJoinCode);
+        if (code.length < 3) {
+          this.lobbyNotice = 'Enter a 4-letter room code to spectate.';
+          this.renderOverlay();
+          return;
+        }
+        void this.joinOnlineRoom(code, false, true);
       });
       el.querySelector('#btn-lobby-back')?.addEventListener('click', () => this.enterTitle());
       this.bindOpenRoomButtons(el);
@@ -2743,11 +3273,16 @@ export class RallyGame {
 
     // --- CONNECTED / CONNECTING ROOM LOBBY ---
     const players = this.net.getPlayers();
+    const spectators = this.net.getSpectators();
     const settings = this.net.getSettings();
     const isHost = this.net.isHost();
+    const selfIsSpectator = this.net.isSelfSpectator();
     const selfPlayer = players.find((p) => p.isSelf);
     const allGuestsReady = players.every((p) => p.isHost || p.ready);
     const connecting = this.net.status === 'connecting';
+    const driversFull = players.length >= MAX_ONLINE_PLAYERS && selfIsSpectator;
+    const liveRaceJoinable =
+      !connecting && settings.inRace && Boolean(settings.activeSlots && settings.activeSlots.length > 0);
 
     const seatCards: string[] = [];
     for (let s = 0; s < MAX_ONLINE_PLAYERS; s++) {
@@ -2807,7 +3342,7 @@ export class RallyGame {
     const stageBtns = TRACKS.map(
       (t, idx) => `
         <button class="lobby-stage-btn ${settings.stageIdx === idx ? 'selected' : ''}" data-lobby-stage="${idx}" ${isHost ? '' : 'disabled'}>
-          0${idx + 1} ${escapeHtml(t.name)}
+          ${padStage(idx + 1)} ${escapeHtml(t.name)}
         </button>
       `,
     ).join('');
@@ -2816,11 +3351,32 @@ export class RallyGame {
     const waitingForHost = this.net.isWaitingForHost();
     const relayStats = this.net.getRelayStats();
     const connBadge = relayStats.open > 0 ? 'Online' : 'Reconnecting…';
+    const specSuffix = spectators.length > 0 ? ` · ${spectators.length} Drone${spectators.length === 1 ? '' : 's'}` : '';
     const statusLine = connecting
       ? 'Connecting to Rally Relay…'
       : waitingForHost
         ? `Connecting to Host in ${escapeHtml(this.net.roomCode)}… · ${connBadge}`
-        : `${settings.isPublic ? 'Public Room' : 'Private Room'} · ${players.length}/${MAX_ONLINE_PLAYERS} Drivers · ${connBadge}`;
+        : `${settings.isPublic ? 'Public Room' : 'Private Room'} · ${players.length}/${MAX_ONLINE_PLAYERS} Drivers${specSuffix} · ${connBadge}`;
+
+    const spectatorStripHtml =
+      spectators.length > 0
+        ? `
+          <div class="lobby-spectator-strip">
+            <span class="lobby-spec-label">🛸 Drone Spectators</span>
+            <div class="lobby-spec-chips">
+              ${spectators
+                .map(
+                  (sp) => `
+                    <span class="lobby-spec-chip ${sp.isSelf ? 'self' : ''}">
+                      ${escapeHtml(sp.name)}${sp.isSelf ? ' (You)' : ''}${sp.isHost ? ' · Host' : ''}
+                    </span>
+                  `,
+                )
+                .join('')}
+            </div>
+          </div>
+        `
+        : '';
 
     el.innerHTML = `
       <div class="glass-modal wide">
@@ -2851,10 +3407,24 @@ export class RallyGame {
         <div class="lobby-grid">
           <div class="lobby-panel">
             <div class="lobby-panel-title">
+              <span>Your Role</span>
+              <span>${selfIsSpectator ? 'Free-Fly Drone Cam' : 'Driving on Grid'}</span>
+            </div>
+            <div class="seg-control" role="group" aria-label="Role">
+              <button class="seg-btn ${!selfIsSpectator ? 'active' : ''}" id="btn-role-driver" ${driversFull ? 'disabled title="Driver seats full"' : ''}>
+                🏎️ Driver
+              </button>
+              <button class="seg-btn ${selfIsSpectator ? 'active' : ''}" id="btn-role-spectator">
+                🛸 Drone Spectator
+              </button>
+            </div>
+
+            <div class="lobby-panel-title" style="margin-top:4px;">
               <span>Starting Grid (${players.length}/${MAX_ONLINE_PLAYERS} Human)</span>
-              <span>${settings.aiFill ? '4 Cars w/ AI' : 'Humans Only'}</span>
+              <span>${settings.aiFill || players.length === 0 ? '4 Cars w/ AI' : 'Humans Only'}</span>
             </div>
             <div class="lobby-seat-list">${seatCards.join('')}</div>
+            ${spectatorStripHtml}
           </div>
 
           <div class="lobby-panel">
@@ -2878,15 +3448,27 @@ export class RallyGame {
         <div class="btn-row">
           <button class="btn-modern" id="btn-leave-room">Leave Room</button>
           ${
-            isHost
-              ? `<button class="btn-modern primary" id="btn-start-online" ${connecting ? 'disabled' : ''}>
-                  ${allGuestsReady ? 'Start Race &#8594;' : 'Start Race Anyway &#8594;'}
+            liveRaceJoinable
+              ? `<button class="btn-modern spec-btn" id="btn-join-live-spec">
+                  🛸 Race Live &mdash; Fly Drone Spectator &#8594;
                 </button>`
-              : waitingForHost
-                ? `<button class="btn-modern" disabled>Waiting for Host…</button>`
-                : `<button class="btn-modern ${selfPlayer?.ready ? 'secondary' : 'primary'}" id="btn-toggle-ready" ${connecting ? 'disabled' : ''}>
-                    ${selfPlayer?.ready ? 'Ready ✓ (Click to Cancel)' : 'Ready Up ✓'}
+              : isHost
+                ? `<button class="btn-modern primary" id="btn-start-online" ${connecting ? 'disabled' : ''}>
+                    ${
+                      selfIsSpectator
+                        ? 'Start Race (Fly Drone) &#8594;'
+                        : allGuestsReady
+                          ? 'Start Race &#8594;'
+                          : 'Start Race Anyway &#8594;'
+                    }
                   </button>`
+                : waitingForHost
+                  ? `<button class="btn-modern" disabled>Waiting for Host…</button>`
+                  : selfIsSpectator
+                    ? `<button class="btn-modern spec-btn" disabled>🛸 Ready as Drone Spectator</button>`
+                    : `<button class="btn-modern ${selfPlayer?.ready ? 'secondary' : 'primary'}" id="btn-toggle-ready" ${connecting ? 'disabled' : ''}>
+                        ${selfPlayer?.ready ? 'Ready ✓ (Click to Cancel)' : 'Ready Up ✓'}
+                      </button>`
           }
         </div>
       </div>
@@ -2930,6 +3512,23 @@ export class RallyGame {
     el.querySelector('#btn-toggle-aifill')?.addEventListener('click', () => {
       if (!this.net.isHost()) return;
       this.net.updateRoomSettings({ aiFill: !this.net.getSettings().aiFill });
+    });
+
+    el.querySelector('#btn-role-driver')?.addEventListener('click', () => {
+      this.pendingSpectateJoin = false;
+      this.net.setSpectator(false);
+    });
+
+    el.querySelector('#btn-role-spectator')?.addEventListener('click', () => {
+      this.net.setSpectator(true);
+    });
+
+    el.querySelector('#btn-join-live-spec')?.addEventListener('click', () => {
+      const s = this.net.getSettings();
+      if (s.inRace && s.activeSlots && s.activeSlots.length > 0) {
+        this.net.setSpectator(true);
+        this.launchOnlineRace(s.raceId, s.stageIdx, s.activeSlots, true);
+      }
     });
 
     el.querySelector('#btn-toggle-ready')?.addEventListener('click', () => {

@@ -64,6 +64,7 @@ function zoneColor(sev: number, detached: boolean): string {
 export interface RaceHUDCallbacks {
   onCycleCamera: () => void;
   onNextTimeTrialStage: () => void;
+  onToggleRtx: () => void;
   onToggleMute: () => void;
   onRestart: () => void;
   onMenu: () => void;
@@ -94,6 +95,7 @@ export class RaceHUD {
   private minimapCtx: CanvasRenderingContext2D | null = null;
 
   private camBtn: HTMLElement | null = null;
+  private rtxBtn: HTMLElement | null = null;
   private muteBtn: HTMLElement | null = null;
   private onlineBadgeEl: HTMLElement | null = null;
   private nameplateLayer: HTMLElement | null = null;
@@ -124,6 +126,7 @@ export class RaceHUD {
     cameraMode: CameraMode,
     muted: boolean,
     callbacks: RaceHUDCallbacks,
+    rtxEnabled = false,
   ): void {
     const camShort = cameraMode === 'chase3d' ? 'Chase' : cameraMode === 'overhead3d' ? 'Overview' : '2D';
     const nextBtn = isTimeTrial ? `<button class="mini-btn" id="hud-tt-next">Next Stage</button>` : '';
@@ -203,6 +206,7 @@ export class RaceHUD {
           <div class="hud-actions">
             <span class="online-hud-pill" id="hud-online-pill" style="display:none;"></span>
             <button class="mini-btn" id="hud-cam" title="Switch Camera (V) or Zoom (Z / Scroll)">${camShort}</button>
+            <button class="mini-btn ${rtxEnabled ? 'rtx-active' : ''}" id="hud-rtx" title="Toggle Insane GPU Ray-Tracing Graphics (G)">${rtxEnabled ? 'RTX ON' : 'RTX'}</button>
             ${nextBtn}
             <button class="mini-btn" id="hud-mute">${muted ? 'Muted' : 'Audio'}</button>
             <button class="mini-btn" id="hud-restart" title="Restart Stage (R)">Restart</button>
@@ -270,6 +274,7 @@ export class RaceHUD {
     this.minimapCtx = this.minimapCanvas?.getContext('2d') ?? null;
 
     this.camBtn = container.querySelector('#hud-cam');
+    this.rtxBtn = container.querySelector('#hud-rtx');
     this.muteBtn = container.querySelector('#hud-mute');
     this.onlineBadgeEl = container.querySelector('#hud-online-pill');
     this.nameplateLayer = container.querySelector('#hud-nameplates');
@@ -337,6 +342,7 @@ export class RaceHUD {
     }
 
     this.camBtn?.addEventListener('click', callbacks.onCycleCamera);
+    this.rtxBtn?.addEventListener('click', callbacks.onToggleRtx);
     container.querySelector('#hud-tt-next')?.addEventListener('click', callbacks.onNextTimeTrialStage);
     this.muteBtn?.addEventListener('click', callbacks.onToggleMute);
     container.querySelector('#hud-restart')?.addEventListener('click', callbacks.onRestart);
@@ -403,9 +409,13 @@ export class RaceHUD {
     }
   }
 
-  syncButtons(cameraMode: CameraMode, muted: boolean): void {
+  syncButtons(cameraMode: CameraMode, muted: boolean, rtxEnabled?: boolean): void {
     if (this.camBtn) {
       this.camBtn.textContent = cameraMode === 'chase3d' ? 'Chase' : cameraMode === 'overhead3d' ? 'Overview' : '2D';
+    }
+    if (this.rtxBtn && rtxEnabled !== undefined) {
+      this.rtxBtn.textContent = rtxEnabled ? 'RTX ON' : 'RTX';
+      this.rtxBtn.classList.toggle('rtx-active', rtxEnabled);
     }
     if (this.muteBtn) {
       this.muteBtn.textContent = muted ? 'Muted' : 'Audio';

@@ -200,6 +200,206 @@ export function getBiomeAtmosphere(biome: BiomeType): BiomeAtmosphere {
         headlights: false,
         exposure: 1.08,
       };
+    case 'sakura':
+      // Kyoto Spring Twilight — soft rose-violet sky, warm sunset rim light, drifting pink cherry petals!
+      return {
+        skyHex: 0xd48cb8,
+        zenithHex: 0x3b3578,
+        horizonHex: 0xffc6d9,
+        fogHex: 0xd9a0c0,
+        fogNear: 250,
+        fogFar: 980,
+        sunHex: 0xffc4b8,
+        sunIntensity: 2.35,
+        sunDir: [310, 60, -180],
+        hemiSkyHex: 0xffcfe6,
+        hemiGroundHex: 0x36593d,
+        skirtHex: 0x356b44,
+        mountainHex: 0x574d7a,
+        mountainSnowCap: true,
+        headlights: true,
+        exposure: 1.12,
+      };
+    case 'midnight':
+      // Tokyo Midnight Express — deep neon-lit night sky, wet reflections, bright car headlights!
+      return {
+        skyHex: 0x0b1226,
+        zenithHex: 0x040712,
+        horizonHex: 0x1d2b53,
+        fogHex: 0x101a33,
+        fogNear: 155,
+        fogFar: 640,
+        sunHex: 0x7cb8ff,
+        sunIntensity: 1.25,
+        sunDir: [-220, 110, -150],
+        hemiSkyHex: 0x385898,
+        hemiGroundHex: 0x151e30,
+        skirtHex: 0x121929,
+        mountainHex: 0x182542,
+        mountainSnowCap: false,
+        headlights: true,
+        exposure: 1.24,
+      };
+    case 'aurora':
+      // Lofoten Polar Night — emerald-cyan Northern Lights horizon glow over snowy Arctic fjords!
+      return {
+        skyHex: 0x0d2b3e,
+        zenithHex: 0x071226,
+        horizonHex: 0x3be8b0,
+        fogHex: 0x1b4754,
+        fogNear: 165,
+        fogFar: 680,
+        sunHex: 0x8efae0,
+        sunIntensity: 1.5,
+        sunDir: [240, 92, -190],
+        hemiSkyHex: 0x4ae6c2,
+        hemiGroundHex: 0x2c4a5e,
+        skirtHex: 0x78a4b8,
+        mountainHex: 0x24475c,
+        mountainSnowCap: true,
+        headlights: true,
+        exposure: 1.22,
+      };
+    case 'sahara':
+      // Sahara Golden Sunset — blazing amber desert sun, billowing warm sandstorm haze!
+      return {
+        skyHex: 0xf09c46,
+        zenithHex: 0x7d4c3b,
+        horizonHex: 0xffe09e,
+        fogHex: 0xe6ad67,
+        fogNear: 210,
+        fogFar: 860,
+        sunHex: 0xffd27a,
+        sunIntensity: 3.15,
+        sunDir: [360, 54, 150],
+        hemiSkyHex: 0xffdba3,
+        hemiGroundHex: 0xa66a2e,
+        skirtHex: 0xc9924b,
+        mountainHex: 0xb57636,
+        mountainSnowCap: false,
+        headlights: false,
+        exposure: 1.05,
+      };
+    case 'autumn':
+      // Vermont Peak Autumn — crisp blue sky with low golden afternoon sun lighting crimson/amber maples!
+      return {
+        skyHex: 0x629ad4,
+        zenithHex: 0x285a9e,
+        horizonHex: 0xffd49e,
+        fogHex: 0xc2b29e,
+        fogNear: 280,
+        fogFar: 1120,
+        sunHex: 0xffcc7a,
+        sunIntensity: 2.8,
+        sunDir: [330, 68, 175],
+        hemiSkyHex: 0xbad6f5,
+        hemiGroundHex: 0x6e471f,
+        skirtHex: 0x7a5c28,
+        mountainHex: 0x754a36,
+        mountainSnowCap: false,
+        headlights: false,
+        exposure: 1.08,
+      };
+    case 'volcano':
+      // Etna Active Caldera Dusk — moody charcoal sky lit from below by fiery molten lava horizon glow!
+      return {
+        skyHex: 0x3b1f22,
+        zenithHex: 0x160f17,
+        horizonHex: 0xff6b2c,
+        fogHex: 0x4f2720,
+        fogNear: 165,
+        fogFar: 680,
+        sunHex: 0xff8c4a,
+        sunIntensity: 1.95,
+        sunDir: [-260, 74, -180],
+        hemiSkyHex: 0x8f4e42,
+        hemiGroundHex: 0x3b1a12,
+        skirtHex: 0x2b2426,
+        mountainHex: 0x36282a,
+        mountainSnowCap: false,
+        headlights: true,
+        exposure: 1.2,
+      };
+    case 'nordic':
+      // Jyväskylä Midsummer White Night — bright golden low-angle northern sun & crystal-clear air!
+      return {
+        skyHex: 0x72b6eb,
+        zenithHex: 0x2d6ec2,
+        horizonHex: 0xfff0b8,
+        fogHex: 0xb5daf2,
+        fogNear: 330,
+        fogFar: 1320,
+        sunHex: 0xffe8a3,
+        sunIntensity: 2.95,
+        sunDir: [360, 58, -190],
+        hemiSkyHex: 0xb5e0ff,
+        hemiGroundHex: 0x2e6b36,
+        skirtHex: 0x30783c,
+        mountainHex: 0x3c6b58,
+        mountainSnowCap: false,
+        headlights: false,
+        exposure: 1.08,
+      };
+    case 'jungle':
+      // Borneo Tropical Monsoon — humid emerald mist, storm clouds, wet headlights cutting through rain!
+      return {
+        skyHex: 0x2a4f46,
+        zenithHex: 0x152b27,
+        horizonHex: 0x628f7e,
+        fogHex: 0x3c6358,
+        fogNear: 150,
+        fogFar: 590,
+        sunHex: 0xc2f0dd,
+        sunIntensity: 1.8,
+        sunDir: [270, 96, 150],
+        hemiSkyHex: 0x6fa896,
+        hemiGroundHex: 0x184220,
+        skirtHex: 0x174d22,
+        mountainHex: 0x1d4732,
+        mountainSnowCap: false,
+        headlights: true,
+        exposure: 1.16,
+      };
+    case 'mediterranean':
+      // Santorini Blazing Summer — electric Aegean cobalt sky, brilliant sun, turquoise coastal sea!
+      return {
+        skyHex: 0x3d9cf5,
+        zenithHex: 0x0e56bd,
+        horizonHex: 0xd9f2ff,
+        fogHex: 0x9ad8fa,
+        fogNear: 340,
+        fogFar: 1360,
+        sunHex: 0xfff4d6,
+        sunIntensity: 3.2,
+        sunDir: [-310, 108, 165],
+        hemiSkyHex: 0xa8e0ff,
+        hemiGroundHex: 0x9c8e68,
+        skirtHex: 0x1278a8,
+        mountainHex: 0xc8c0ae,
+        mountainSnowCap: false,
+        headlights: false,
+        exposure: 1.05,
+      };
+    case 'glacier':
+      // Patagonia Extreme Blizzard — icy sapphire sky, heavy snowstorm, bright rally headlights!
+      return {
+        skyHex: 0x456b8f,
+        zenithHex: 0x1c3554,
+        horizonHex: 0xcce8ff,
+        fogHex: 0x8bb4d4,
+        fogNear: 155,
+        fogFar: 610,
+        sunHex: 0xe6f4ff,
+        sunIntensity: 2.15,
+        sunDir: [-280, 82, -165],
+        hemiSkyHex: 0xb5dcfa,
+        hemiGroundHex: 0x6b92b5,
+        skirtHex: 0x9ec7e3,
+        mountainHex: 0x5c89ad,
+        mountainSnowCap: true,
+        headlights: true,
+        exposure: 1.15,
+      };
   }
 }
 
@@ -1599,33 +1799,104 @@ export function buildTrack3D(track: BakedTrack): Track3DAssets {
     }
   }
 
-  // 7. 3D Shadow-Casting Voxel/Low-Poly Pine Trees & Canyon Boulders across the full 1024x640 world!
-  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5c3c22, roughness: 0.92, metalness: 0 });
+  // 7. 3D Shadow-Casting Biome Scenery (Trees, Sakura Blossoms, Autumn Maples, Neon Pylons, Lava Rocks & Ice Spires!)
+  const biome = track.def.biome;
+  const trunkMat = new THREE.MeshStandardMaterial({
+    color: biome === 'nordic' ? 0xd9d6ce : biome === 'midnight' ? 0x1e293b : 0x5c3c22,
+    roughness: biome === 'midnight' ? 0.35 : 0.92,
+    metalness: biome === 'midnight' ? 0.65 : 0,
+  });
   const pineMat = new THREE.MeshStandardMaterial({
-    color: track.def.biome === 'monte' ? 0x2c6154 : track.def.biome === 'forest' ? 0x1c692a : 0x298537,
-    roughness: 0.86,
+    color:
+      biome === 'monte' || biome === 'aurora'
+        ? 0x245e52
+        : biome === 'forest' || biome === 'jungle'
+          ? 0x166927
+          : biome === 'sakura'
+            ? 0xff9ec4
+            : biome === 'mediterranean'
+              ? 0x4b6e35
+              : biome === 'glacier'
+                ? 0x2b6e8a
+                : 0x298537,
+    roughness: 0.84,
     metalness: 0,
     flatShading: true,
   });
-  const snowTreeMat = new THREE.MeshStandardMaterial({
-    color: 0xe6f4ff,
-    roughness: 0.38,
-    metalness: 0.08,
+  const altFoliageMat1 = new THREE.MeshStandardMaterial({
+    color:
+      biome === 'sakura'
+        ? 0xffc6de
+        : biome === 'autumn'
+          ? 0xd9381e
+          : biome === 'aurora'
+            ? 0x7efce0
+            : biome === 'glacier'
+              ? 0xa8e4ff
+              : 0xe6f4ff,
+    roughness: biome === 'glacier' || biome === 'aurora' ? 0.32 : 0.78,
+    metalness: biome === 'glacier' ? 0.12 : 0.02,
+    emissive: biome === 'aurora' ? 0x145244 : 0x000000,
+    emissiveIntensity: biome === 'aurora' ? 0.45 : 0,
+    flatShading: true,
+  });
+  const altFoliageMat2 = new THREE.MeshStandardMaterial({
+    color: biome === 'autumn' ? 0xf97316 : biome === 'jungle' ? 0x229944 : 0xfacc15,
+    roughness: 0.82,
+    metalness: 0,
+    flatShading: true,
+  });
+  const altFoliageMat3 = new THREE.MeshStandardMaterial({
+    color: biome === 'autumn' ? 0xfacc15 : 0xffb347,
+    roughness: 0.8,
+    metalness: 0,
     flatShading: true,
   });
   const boulderMat = new THREE.MeshStandardMaterial({
-    color: 0xb5693d,
-    roughness: 0.88,
-    metalness: 0.04,
+    color:
+      biome === 'sahara'
+        ? 0xd49c54
+        : biome === 'volcano'
+          ? 0x2b252a
+          : biome === 'mediterranean'
+            ? 0xe8e4dc
+            : biome === 'glacier'
+              ? 0x9adfff
+              : 0xb5693d,
+    roughness: biome === 'glacier' ? 0.22 : 0.88,
+    metalness: biome === 'glacier' ? 0.18 : 0.04,
     flatShading: true,
   });
-  disposables.push(trunkMat, pineMat, snowTreeMat, boulderMat);
+  const glowAccentMat1 = new THREE.MeshStandardMaterial({
+    color: biome === 'volcano' ? 0xff5511 : 0x22d3ee,
+    emissive: biome === 'volcano' ? 0xff4500 : 0x22d3ee,
+    emissiveIntensity: biome === 'volcano' ? 1.45 : 2.1,
+    roughness: 0.2,
+  });
+  const glowAccentMat2 = new THREE.MeshStandardMaterial({
+    color: 0xf43f5e,
+    emissive: 0xf43f5e,
+    emissiveIntensity: 2.0,
+    roughness: 0.2,
+  });
+  disposables.push(
+    trunkMat,
+    pineMat,
+    altFoliageMat1,
+    altFoliageMat2,
+    altFoliageMat3,
+    boulderMat,
+    glowAccentMat1,
+    glowAccentMat2,
+  );
 
   const trunkGeo = new THREE.CylinderGeometry(1.3, 1.8, 5.5, 6);
   const cone1Geo = new THREE.ConeGeometry(6.5, 13, 6);
   const cone2Geo = new THREE.ConeGeometry(4.8, 9.5, 6);
   const rockGeo = new THREE.DodecahedronGeometry(6.2, 0);
-  disposables.push(trunkGeo, cone1Geo, cone2Geo, rockGeo);
+  const pylonPoleGeo = new THREE.BoxGeometry(1.5, 16, 1.5);
+  const pylonBarGeo = new THREE.BoxGeometry(4.5, 1.2, 1.4);
+  disposables.push(trunkGeo, cone1Geo, cone2Geo, rockGeo, pylonPoleGeo, pylonBarGeo);
 
   for (let gy = 20; gy < WORLD_HEIGHT - 16; gy += 28) {
     for (let gx = 20; gx < WORLD_WIDTH - 16; gx += 28) {
@@ -1641,15 +1912,39 @@ export function buildTrack3D(track: BakedTrack): Track3DAssets {
 
       if (minRoadDist > 18 && hash2(gx, gy, 313) > 0.38) {
         const sc = 0.85 + hash2(gx, gy, 317) * 0.65;
-        const th = sampleTerrainHeight(track.def.biome, jx, jz);
-        if (track.def.biome === 'canyon') {
-          const rock = new THREE.Mesh(rockGeo, boulderMat);
+        const th = sampleTerrainHeight(biome, jx, jz);
+        const variant = hash2(gx, gy, 331);
+
+        if (biome === 'midnight') {
+          // Sleek glowing cyberpunk / Tokyo Wangan neon streetlamps & light towers!
+          const pylon = new THREE.Group();
+          pylon.position.set(jx, th - 0.5, jz);
+          pylon.scale.setScalar(sc);
+          const pole = new THREE.Mesh(pylonPoleGeo, trunkMat);
+          pole.position.y = 8;
+          pole.castShadow = true;
+          pylon.add(pole);
+          const bar = new THREE.Mesh(pylonBarGeo, variant < 0.5 ? glowAccentMat1 : glowAccentMat2);
+          bar.position.y = 15.5;
+          pylon.add(bar);
+          group.add(pylon);
+        } else if (biome === 'canyon' || biome === 'sahara' || biome === 'volcano') {
+          const isMagmaRock = biome === 'volcano' && variant > 0.72;
+          const rock = new THREE.Mesh(rockGeo, isMagmaRock ? glowAccentMat1 : boulderMat);
           rock.position.set(jx, th + 2.2 * sc, jz);
-          rock.scale.set(sc * 1.15, sc * 0.85, sc);
+          rock.scale.set(sc * 1.15, sc * (biome === 'volcano' ? 1.25 : 0.85), sc);
           rock.rotation.set(hash2(gx, gy, 11), hash2(gx, gy, 17), 0);
           rock.castShadow = true;
           rock.receiveShadow = true;
           group.add(rock);
+        } else if ((biome === 'glacier' || biome === 'mediterranean') && variant > 0.58) {
+          // Dramatic glacial ice spires or sun-bleached Mediterranean limestone crags!
+          const crag = new THREE.Mesh(biome === 'glacier' ? cone1Geo : rockGeo, boulderMat);
+          crag.position.set(jx, th + (biome === 'glacier' ? 6.0 : 2.2) * sc, jz);
+          crag.scale.set(sc * 1.0, sc * (biome === 'glacier' ? 1.45 : 0.9), sc);
+          crag.castShadow = true;
+          crag.receiveShadow = true;
+          group.add(crag);
         } else {
           const tree = new THREE.Group();
           tree.position.set(jx, th - 0.9, jz);
@@ -1658,12 +1953,28 @@ export function buildTrack3D(track: BakedTrack): Track3DAssets {
           tr.position.y = 2.7;
           tr.castShadow = true;
           tree.add(tr);
-          const c1 = new THREE.Mesh(cone1Geo, pineMat);
+
+          let lowerMat = pineMat;
+          let upperMat = pineMat;
+          if (biome === 'monte' || biome === 'aurora' || biome === 'glacier') {
+            upperMat = altFoliageMat1;
+          } else if (biome === 'sakura') {
+            lowerMat = pineMat;
+            upperMat = altFoliageMat1;
+          } else if (biome === 'autumn') {
+            const pick = variant < 0.34 ? altFoliageMat1 : variant < 0.68 ? altFoliageMat2 : altFoliageMat3;
+            lowerMat = pick;
+            upperMat = variant < 0.5 ? altFoliageMat2 : altFoliageMat3;
+          } else if (biome === 'jungle') {
+            upperMat = altFoliageMat2;
+          }
+
+          const c1 = new THREE.Mesh(cone1Geo, lowerMat);
           c1.position.y = 10.2;
           c1.castShadow = true;
           c1.receiveShadow = true;
           tree.add(c1);
-          const c2 = new THREE.Mesh(cone2Geo, track.def.biome === 'monte' ? snowTreeMat : pineMat);
+          const c2 = new THREE.Mesh(cone2Geo, upperMat);
           c2.position.y = 16.5;
           c2.castShadow = true;
           tree.add(c2);
