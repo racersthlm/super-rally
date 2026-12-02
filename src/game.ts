@@ -1598,7 +1598,7 @@ export class RallyGame {
               <button class="nav-cta online-cta" id="btn-online">
                 <span class="nav-cta-text">
                   <span class="nav-cta-title"><span class="online-badge-dot"></span>Online Lobby</span>
-                  <span class="nav-cta-desc">P2P WebRTC &middot; Up to ${MAX_ONLINE_PLAYERS} friends &amp; room codes</span>
+                  <span class="nav-cta-desc">Live Multiplayer &middot; Up to ${MAX_ONLINE_PLAYERS} friends &amp; room codes</span>
                 </span>
                 <span class="nav-cta-arrow">&#8594;</span>
               </button>
@@ -1987,9 +1987,9 @@ export class RallyGame {
         <div class="glass-modal wide">
           <div class="modal-header">
             <div>
-              <div class="modal-eyebrow"><span class="online-badge-dot"></span>Zero-Server WebRTC Multiplayer</div>
+              <div class="modal-eyebrow"><span class="online-badge-dot"></span>Live Online Multiplayer</div>
               <div class="modal-title">Online Rally Lobby</div>
-              <div class="modal-sub">Race up to ${MAX_ONLINE_PLAYERS} friends directly browser-to-browser &mdash; no account or server needed</div>
+              <div class="modal-sub">Race up to ${MAX_ONLINE_PLAYERS} friends with instant 4-letter room codes &mdash; no account needed</div>
             </div>
           </div>
 
@@ -2164,11 +2164,12 @@ export class RallyGame {
     const curStage = TRACKS[settings.stageIdx % TRACKS.length] ?? TRACKS[0];
     const waitingForHost = this.net.isWaitingForHost();
     const relayStats = this.net.getRelayStats();
+    const connBadge = relayStats.open > 0 ? 'Online' : 'Reconnecting…';
     const statusLine = connecting
-      ? 'Connecting to P2P Relays…'
+      ? 'Connecting to Rally Relay…'
       : waitingForHost
-        ? `Connecting to Host in ${escapeHtml(this.net.roomCode)}… · Relays ${relayStats.open}/${relayStats.total}`
-        : `${settings.isPublic ? 'Public Room' : 'Private Room'} · ${players.length}/${MAX_ONLINE_PLAYERS} Drivers · Relays ${relayStats.open}/${relayStats.total}`;
+        ? `Connecting to Host in ${escapeHtml(this.net.roomCode)}… · ${connBadge}`
+        : `${settings.isPublic ? 'Public Room' : 'Private Room'} · ${players.length}/${MAX_ONLINE_PLAYERS} Drivers · ${connBadge}`;
 
     el.innerHTML = `
       <div class="glass-modal wide">

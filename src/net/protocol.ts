@@ -154,6 +154,19 @@ export type NetControlMessage =
       type: 'hello';
       profile: LobbyPlayerProfile;
       settings?: LobbyRoomSettings | null;
+      reply?: boolean;
+    }
+  | {
+      type: 'bye';
+    }
+  | {
+      type: 'ping';
+      t: number;
+    }
+  | {
+      type: 'pong';
+      to: string;
+      t: number;
     }
   | {
       type: 'race_start';
