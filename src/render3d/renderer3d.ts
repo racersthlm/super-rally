@@ -8,14 +8,21 @@ import {
   BiomeAtmosphere,
   BRIDGE_PEAK_HEIGHT,
   buildTrack3D,
+  createBombMesh3D,
   createCarDebrisMesh3D,
   createCarPowerUpAura3D,
   createConeMesh3D,
+  createDroneReticleMesh3D,
+  createFlagArrowMesh3D,
+  createFlagBeaconMesh3D,
   createHayBaleMesh3D,
   createHelicopterMesh3D,
+  createKothDomeMesh3D,
   createPowerUpBoxMesh3D,
   createPowerUpHazardMesh3D,
   createRallyCarRig,
+  createSoccerBallMesh3D,
+  createStormRingMesh3D,
   createTornadoMesh3D,
   createWrenchMesh3D,
   getBiomeAtmosphere,
@@ -78,7 +85,9 @@ export interface SpectatorDroneInput {
   pitchDelta: number; // radians
   boost: boolean;
   autoPilot: boolean;
-  trackCarId: number; // -1 = free look, 0..3 = gimbal tracks that car
+  /** When true (e.g. wiped out!), auto-pilot stays locked onto the hottest live action across all modes! */
+  actionFollow?: boolean;
+  trackCarId: number; // -1 = free look / auto action, 0..3 = gimbal tracks that car
 }
 
 export interface SpectatorDroneTelemetry {
@@ -131,6 +140,14 @@ export class Renderer3D {
   private readonly debrisMeshes: Array<ReturnType<typeof createCarDebrisMesh3D>> = [];
   private readonly heliMeshes: Array<{ root: THREE.Group; rotor: THREE.Group }> = [];
   private readonly tornadoMesh: { root: THREE.Group; rings: THREE.Mesh[] };
+  private readonly flagBeacon: ReturnType<typeof createFlagBeaconMesh3D>;
+  private readonly flagLight: THREE.PointLight;
+  private readonly flagArrows: [THREE.Group, THREE.Group];
+  private readonly bombMesh: ReturnType<typeof createBombMesh3D>;
+  private readonly stormRingMesh: ReturnType<typeof createStormRingMesh3D>;
+  private readonly kothDomeMesh: ReturnType<typeof createKothDomeMesh3D>;
+  private readonly soccerBallMesh: THREE.Mesh;
+  private readonly droneReticleMesh: ReturnType<typeof createDroneReticleMesh3D>;
 
   private readonly particleInst: THREE.InstancedMesh;
   private readonly smokeInst: THREE.InstancedMesh;
@@ -303,6 +320,41 @@ export class Renderer3D {
 
     // Dust Tornado mesh
     this.tornadoMesh = createTornadoMesh3D();
+
+    // Capture the Flag 3D Beacon + Warm Beacon Light + P1/P2 Overhead Waypoint Arrows
+    this.flagBeacon = createFlagBeaconMesh3D();
+    this.flagBeacon.root.visible = false;
+    this.scene.add(this.flagBeacon.root);
+    this.flagLight = new THREE.PointLight(0xfacc15, 0, 140, 1.4);
+    this.scene.add(this.flagLight);
+    const arrow1 = createFlagArrowMesh3D(0xfacc15);
+    const arrow2 = createFlagArrowMesh3D(0x38bdf8);
+    arrow1.visible = false;
+    arrow2.visible = false;
+    this.scene.add(arrow1);
+    this.scene.add(arrow2);
+    this.flagArrows = [arrow1, arrow2];
+
+    // Party & Arcade Mode 3D Props (Time Bomb, Derby Storm Wall, KOTH Capture Dome, Soccer Ball, Drone Reticle)
+    this.bombMesh = createBombMesh3D();
+    this.bombMesh.root.visible = false;
+    this.scene.add(this.bombMesh.root);
+
+    this.stormRingMesh = createStormRingMesh3D();
+    this.stormRingMesh.root.visible = false;
+    this.scene.add(this.stormRingMesh.root);
+
+    this.kothDomeMesh = createKothDomeMesh3D();
+    this.kothDomeMesh.root.visible = false;
+    this.scene.add(this.kothDomeMesh.root);
+
+    this.soccerBallMesh = createSoccerBallMesh3D();
+    this.soccerBallMesh.visible = false;
+    this.scene.add(this.soccerBallMesh);
+
+    this.droneReticleMesh = createDroneReticleMesh3D();
+    this.droneReticleMesh.root.visible = false;
+    this.scene.add(this.droneReticleMesh.root);
     this.tornadoMesh.root.visible = false;
     this.scene.add(this.tornadoMesh.root);
 
@@ -448,6 +500,143 @@ export class Renderer3D {
     this.freeDroneVel.set(0, 0, 0);
     this.freeDroneBank = 0;
     this.freeDroneInitialized = true;
+  }
+
+  /** Launch the Action Drone seamlessly right from the current live camera position (e.g. right off a wipeout!) */
+  initSpectatorDroneFromCurrentCam(): void {
+    this.dronePos.copy(this.cam1.position);
+    this.freeDronePos.copy(this.cam1.position);
+    const dir = new THREE.Vector3();
+    this.cam1.getWorldDirection(dir);
+    this.droneLook.copy(this.cam1.position).addScaledVector(dir, 90);
+    this.freeDroneYaw = Math.atan2(dir.z, dir.x);
+    this.freeDronePitch = Math.max(-1.25, Math.min(0.45, Math.asin(Math.max(-0.99, Math.min(0.99, dir.y)))));
+    this.freeDroneVel.set(0, 0, 0);
+    this.freeDroneBank = 0;
+    this.droneInitialized = true;
+    this.freeDroneInitialized = true;
+  }
+
+  /** Pick the hottest live point of action across ANY game mode (CTF, Bomb Tag, Derby, Soccer, KOTH, Infection, Racing)! */
+  private pickActionFocus(
+    state: RenderContextState,
+    excludeCarId = -1,
+  ): { x: number; y: number; z: number; angle: number; distRad: number } {
+    const biome = state.track.def.biome;
+    const ps = state.partyState;
+    const activeCars = state.cars.filter(
+      (c) => c && c.id !== excludeCarId && !c.eliminated && c.crashTimer <= 0,
+    );
+    const fallbackCars = state.cars.filter((c) => c && !c.eliminated);
+    const pool = activeCars.length > 0 ? activeCars : fallbackCars.length > 0 ? fallbackCars : state.cars;
+
+    // 1. Rally Soccer: follow the giant Soccer Ball!
+    if (ps?.kind === 'soccer' && ps.soccerBall) {
+      const b = ps.soccerBall;
+      return {
+        x: b.x,
+        y: sampleTerrainHeight(biome, b.x, b.y) + b.radius + b.z * 0.9,
+        z: b.y,
+        angle: Math.atan2(b.vy, b.vx || 1),
+        distRad: 112,
+      };
+    }
+
+    // 2. Bomb Tag: track the ticking Bomb Carrier!
+    if (ps?.kind === 'bomb_tag' && ps.bombCarrierId >= 0) {
+      const bc = state.cars[ps.bombCarrierId];
+      if (bc && !bc.eliminated) {
+        const p = interpCarPose(bc, state.interpAlpha);
+        return {
+          x: p.x,
+          y: sampleTerrainHeight(biome, p.x, p.y) + p.z + 5,
+          z: p.y,
+          angle: p.angle,
+          distRad: 86,
+        };
+      }
+    }
+
+    // 3. King of the Hill: frame the Capture Dome & battling contenders!
+    if (ps?.kind === 'koth') {
+      const kh = sampleTerrainHeight(biome, ps.kothX, ps.kothY);
+      return {
+        x: ps.kothX,
+        y: kh + 6,
+        z: ps.kothY,
+        angle: state.time * 0.35,
+        distRad: 122,
+      };
+    }
+
+    // 4. Capture the Flag: track the closest active racer sprinting toward the Flag!
+    if (state.ctfFlag && state.ctfFlag.active && pool.length > 0) {
+      let closest = pool[0];
+      let bestD = Infinity;
+      for (const c of pool) {
+        const d = Math.hypot(c.x - state.ctfFlag.x, c.y - state.ctfFlag.y);
+        if (d < bestD) {
+          bestD = d;
+          closest = c;
+        }
+      }
+      const p = interpCarPose(closest, state.interpAlpha);
+      // Frame slightly between the lead chaser and the flag beacon when close!
+      const blend = bestD < 180 ? 0.35 : 0.12;
+      const fx = p.x + (state.ctfFlag.x - p.x) * blend;
+      const fz = p.y + (state.ctfFlag.y - p.y) * blend;
+      return {
+        x: fx,
+        y: sampleTerrainHeight(biome, fx, fz) + p.z + 5,
+        z: fz,
+        angle: p.angle,
+        distRad: 92,
+      };
+    }
+
+    // 5. Infection: follow the closest Survivor being chased by an Infected Hunter!
+    if (ps?.kind === 'infection' && pool.length > 0) {
+      const survs = pool.filter((c) => !c.infected);
+      const target = survs.length > 0 ? survs[0] : pool[0];
+      const p = interpCarPose(target, state.interpAlpha);
+      return {
+        x: p.x,
+        y: sampleTerrainHeight(biome, p.x, p.y) + p.z + 5,
+        z: p.y,
+        angle: p.angle,
+        distRad: 88,
+      };
+    }
+
+    // 6. All Racing / Knockout / Derby / Drift King modes: track the leading / hottest active car!
+    let best = pool[0];
+    if (pool.length > 1) {
+      for (const c of pool) {
+        if (!best || c.totalProgress > best.totalProgress) {
+          best = c;
+        }
+      }
+    }
+    if (best) {
+      const p = interpCarPose(best, state.interpAlpha);
+      const br = best.layer === 1 ? getBridgeElevation(state.track, best.lastNodeIdx) : { height: 0, onBridge: false };
+      const gH = br.onBridge ? br.height : sampleTerrainHeight(biome, p.x, p.y);
+      return {
+        x: p.x,
+        y: gH + p.z + 5,
+        z: p.y,
+        angle: p.angle,
+        distRad: 82,
+      };
+    }
+
+    return {
+      x: WORLD_WIDTH * 0.5,
+      y: sampleTerrainHeight(biome, WORLD_WIDTH * 0.5, WORLD_HEIGHT * 0.5) + 12,
+      z: WORLD_HEIGHT * 0.5,
+      angle: 0,
+      distRad: 120,
+    };
   }
 
   /** Smoothly reposition the spectator drone to a great vantage point near a chosen car */
@@ -684,6 +873,42 @@ export class Renderer3D {
     const pose = interpCarPose(car, state.interpAlpha);
     const speed = Math.hypot(car.vx, car.vy);
     const biome = state.track.def.biome;
+
+    // Temporary Wipeout Action Drone Shot (applies to ALL games during crash / explosion / helicopter recovery!)
+    // Swoops smoothly up into a live action-following drone orbit until the Rescue Helicopter sets your car down!
+    const isWipedOutTemp =
+      car.eliminated || car.crashTimer > 0 || (car.respawnTimer > 0.34);
+    if (isWipedOutTemp) {
+      const act = this.pickActionFocus(state, car.id);
+      const orbitAng = state.time * 0.62 + carIdx * 1.1;
+      const rad = Math.min(98, act.distRad);
+      const dX = Math.max(-60, Math.min(WORLD_WIDTH + 60, act.x + Math.cos(orbitAng) * rad));
+      const dZ = Math.max(-60, Math.min(WORLD_HEIGHT + 60, act.z + Math.sin(orbitAng) * rad));
+      const gH = sampleTerrainHeight(biome, dX, dZ);
+      const dY = Math.max(gH + 22, act.y + 44 + Math.sin(state.time * 0.9) * 8);
+      if (!rig.initialized) {
+        rig.angle = orbitAng;
+        rig.backDist = rad;
+        rig.camHeight = dY;
+        rig.carY = act.y;
+        rig.initialized = true;
+      } else {
+        const blend = 1 - Math.exp(-3.6 * dt);
+        rig.angle = lerpAngle(rig.angle, orbitAng, blend);
+        rig.backDist += (rad - rig.backDist) * blend;
+        rig.camHeight += (dY - rig.camHeight) * blend;
+        rig.carY += (act.y - rig.carY) * blend;
+      }
+      return {
+        camX: dX,
+        camY: Math.max(gH + 18, rig.camHeight),
+        camZ: dZ,
+        lookX: act.x + Math.cos(act.angle) * 10,
+        lookY: act.y + 3,
+        lookZ: act.z + Math.sin(act.angle) * 10,
+        fov: 54,
+      };
+    }
     const bridge =
       car.layer === 1
         ? getBridgeElevation(state.track, car.lastNodeIdx)
@@ -859,7 +1084,7 @@ export class Renderer3D {
       const heli = this.heliMeshes[i];
 
       const blinkHide = car.invulnTimer > 0 && Math.floor(state.time * 16) % 2 === 0;
-      rig.root.visible = car.crashTimer <= 0 && !blinkHide;
+      rig.root.visible = !car.eliminated && car.crashTimer <= 0 && !blinkHide;
 
       const pose = interpCarPose(car, state.interpAlpha);
       const bridge =
@@ -1065,7 +1290,12 @@ export class Renderer3D {
       // Per-Car 3D Active Power-Up Visuals (Anti-Gravity 3m Hover Disc/Beam, Shield Dome, Rainbow Star, Cryo Ice!)
       const aura = this.carAuras[i];
       const pu = car.powerUps;
+      if (pu.shieldTimer > 0) {
+        (aura.shieldDome.material as THREE.MeshStandardMaterial).color.setHex(0x67e8f9);
+        (aura.shieldDome.material as THREE.MeshStandardMaterial).emissive.setHex(0x06b6d4);
+      }
       const anyAura =
+        !car.eliminated &&
         car.crashTimer <= 0 &&
         (pu.antigravTimer > 0 || pu.shieldTimer > 0 || pu.starTimer > 0 || pu.frozenTimer > 0);
       aura.root.visible = anyAura;
@@ -1188,6 +1418,163 @@ export class Renderer3D {
     }
     for (let i = coneIdx; i < this.coneMeshes.length; i++) this.coneMeshes[i].visible = false;
     for (let i = hayIdx; i < this.hayMeshes.length; i++) this.hayMeshes[i].visible = false;
+
+    // Update 3D Capture the Flag Beacon + Overhead Player Waypoint Arrows!
+    const ctf = state.ctfFlag;
+    if (ctf && ctf.active) {
+      const fh = sampleTerrainHeight(biome, ctf.x, ctf.y);
+      this.flagBeacon.root.visible = true;
+      this.flagBeacon.root.position.set(ctf.x, fh, ctf.y);
+
+      // Fluttering pennant + spinning target rings + pulsing sky beam!
+      this.flagBeacon.flagPivot.rotation.y = state.time * 1.4 + Math.sin(state.time * 7.5) * 0.25;
+      const pulseScale = 1 + Math.sin(state.time * 6.5) * 0.08 + Math.max(0, ctf.spawnPulse) * 0.45;
+      this.flagBeacon.outerRing.scale.set(pulseScale, pulseScale, 1);
+      this.flagBeacon.outerRing.rotation.z = state.time * 1.6;
+      const innerScale = 1 + Math.cos(state.time * 8.5) * 0.1;
+      this.flagBeacon.innerRing.scale.set(innerScale, innerScale, 1);
+      this.flagBeacon.orb.rotation.y = state.time * 3.5;
+      this.flagBeacon.orb.position.y = 35.5 + Math.sin(state.time * 4.5) * 1.2;
+      const beamMat = this.flagBeacon.beam.material as THREE.MeshBasicMaterial;
+      beamMat.opacity = Math.min(0.55, 0.18 + Math.sin(state.time * 5.2) * 0.05 + Math.max(0, ctf.spawnPulse) * 0.35);
+
+      this.flagLight.color.setHex(0xfacc15);
+      this.flagLight.position.set(ctf.x, fh + 16, ctf.y);
+      this.flagLight.intensity = 150 + Math.sin(state.time * 7) * 35 + Math.max(0, ctf.spawnPulse) * 160;
+
+      // Overhead directional arrow above focused human car (and P2 in 2P Split-Screen!)
+      const hideArrows = droneMode || Boolean(spectatorInput);
+      for (let slot = 0; slot < 2; slot++) {
+        const arrow = this.flagArrows[slot];
+        const targetCarIdx = slot === 0 ? focusIdx : 1;
+        const showSlot =
+          !hideArrows &&
+          (slot === 0 || (playerCount === 2 && focusIdx === 0 && state.cars.length >= 2));
+        const car = showSlot ? state.cars[targetCarIdx] : null;
+        const pos = showSlot ? carRigPositions[targetCarIdx] : null;
+        if (car && pos && car.crashTimer <= 0 && car.respawnTimer <= 0 && car.isHuman) {
+          const distToFlag = Math.hypot(ctf.x - pos.x, ctf.y - pos.z);
+          arrow.visible = distToFlag > 22;
+          if (arrow.visible) {
+            const dirAng = Math.atan2(ctf.y - pos.z, ctf.x - pos.x);
+            arrow.position.set(pos.x, pos.y + 10.5 + Math.sin(state.time * 7 + slot) * 0.65, pos.z);
+            arrow.rotation.y = -dirAng;
+          }
+        } else {
+          arrow.visible = false;
+        }
+      }
+    } else {
+      this.flagBeacon.root.visible = false;
+      this.flagLight.intensity = 0;
+      this.flagArrows[0].visible = false;
+      this.flagArrows[1].visible = false;
+    }
+
+    // Update 3D Party & Arcade Mode Visuals (Bomb Tag, Derby Storm Ring, KOTH Dome, Soccer Ball, Infected Aura, Drone Reticle!)
+    const ps = state.partyState;
+    this.bombMesh.root.visible = false;
+    this.stormRingMesh.root.visible = false;
+    this.kothDomeMesh.root.visible = false;
+    this.soccerBallMesh.visible = false;
+    this.droneReticleMesh.root.visible = false;
+
+    if (ps) {
+      if (ps.kind === 'bomb_tag' && ps.bombCarrierId >= 0) {
+        const bPos = carRigPositions[ps.bombCarrierId];
+        const bCar = state.cars[ps.bombCarrierId];
+        if (bPos && bCar && !bCar.eliminated) {
+          this.bombMesh.root.visible = true;
+          this.bombMesh.root.position.set(bPos.x, bPos.y + 8.5, bPos.z);
+          const flashFreq = ps.bombTimer < 4 ? 26 : 11;
+          const pulse = 0.5 + 0.5 * Math.sin(state.time * flashFreq);
+          (this.bombMesh.sphere.material as THREE.MeshStandardMaterial).emissiveIntensity = 0.6 + pulse * 2.4;
+          this.bombMesh.spark.scale.setScalar(0.8 + pulse * 0.7);
+          this.bombMesh.spark.rotation.y = state.time * 9;
+          this.bombMesh.ring.rotation.z = state.time * 4;
+          this.flagLight.position.set(bPos.x, bPos.y + 12, bPos.z);
+          this.flagLight.color.setHex(0xff3b30);
+          this.flagLight.intensity = 140 + pulse * 140;
+        }
+      } else if (ps.kind === 'derby') {
+        const cH = sampleTerrainHeight(biome, WORLD_WIDTH * 0.5, WORLD_HEIGHT * 0.5);
+        this.stormRingMesh.root.visible = true;
+        this.stormRingMesh.root.position.set(WORLD_WIDTH * 0.5, cH - 12, WORLD_HEIGHT * 0.5);
+        this.stormRingMesh.wall.scale.set(ps.derbyRingRadius, 1, ps.derbyRingRadius);
+        this.stormRingMesh.groundRing.scale.set(ps.derbyRingRadius, ps.derbyRingRadius, 1);
+      } else if (ps.kind === 'koth') {
+        const kh = sampleTerrainHeight(biome, ps.kothX, ps.kothY);
+        this.kothDomeMesh.root.visible = true;
+        this.kothDomeMesh.root.position.set(ps.kothX, kh, ps.kothY);
+        this.kothDomeMesh.dome.scale.set(ps.kothRadius, 1, ps.kothRadius);
+        this.kothDomeMesh.ring.scale.set(ps.kothRadius, ps.kothRadius, 1);
+        this.kothDomeMesh.ring.rotation.z = state.time * 1.4;
+        const ownerCar = ps.kothOwnerId >= 0 ? state.cars[ps.kothOwnerId] : null;
+        const kHex = ps.kothContested
+          ? 0xfacc15
+          : ownerCar
+            ? new THREE.Color(ownerCar.primaryColor).getHex()
+            : 0x38bdf8;
+        (this.kothDomeMesh.dome.material as THREE.MeshBasicMaterial).color.setHex(kHex);
+        (this.kothDomeMesh.ring.material as THREE.MeshBasicMaterial).color.setHex(kHex);
+        (this.kothDomeMesh.beam.material as THREE.MeshBasicMaterial).color.setHex(kHex);
+        this.flagLight.position.set(ps.kothX, kh + 18, ps.kothY);
+        this.flagLight.color.setHex(kHex);
+        this.flagLight.intensity = 180;
+      } else if (ps.kind === 'soccer' && ps.soccerBall) {
+        const b = ps.soccerBall;
+        const bh = sampleTerrainHeight(biome, b.x, b.y);
+        this.soccerBallMesh.visible = true;
+        this.soccerBallMesh.position.set(b.x, bh + b.radius + b.z * 0.9, b.y);
+        this.soccerBallMesh.rotation.set(b.rotX, 0, b.rotZ);
+      } else if (ps.kind === 'infection') {
+        // Neon toxic green glow around infected cars!
+        for (let i = 0; i < state.cars.length && i < this.carAuras.length; i++) {
+          const c = state.cars[i];
+          const pos = carRigPositions[i];
+          if (c.infected && !c.eliminated && pos && c.powerUps.shieldTimer <= 0) {
+            const aura = this.carAuras[i];
+            aura.root.visible = true;
+            aura.root.position.set(pos.x, pos.y, pos.z);
+            aura.shieldDome.visible = true;
+            (aura.shieldDome.material as THREE.MeshStandardMaterial).color.setHex(0x4ade80);
+            (aura.shieldDome.material as THREE.MeshStandardMaterial).emissive.setHex(0x16a34a);
+          }
+        }
+      } else if (ps.kind === 'drone_hunt') {
+        const dx = Math.max(24, Math.min(WORLD_WIDTH - 24, this.freeDronePos.x));
+        const dz = Math.max(24, Math.min(WORLD_HEIGHT - 24, this.freeDronePos.z));
+        const dh = sampleTerrainHeight(biome, dx, dz);
+        this.droneReticleMesh.root.visible = true;
+        this.droneReticleMesh.root.position.set(dx, dh, dz);
+        this.droneReticleMesh.outer.rotation.z = state.time * 2.2;
+        this.droneReticleMesh.inner.rotation.z = -state.time * 3.5;
+      }
+
+      // Reuse overhead golden waypoint arrows for KOTH Hill, Rally Soccer Ball, or Bomb Tag target!
+      if (!ctf && (ps.kind === 'koth' || ps.kind === 'soccer')) {
+        const tx = ps.kind === 'koth' ? ps.kothX : (ps.soccerBall?.x ?? WORLD_WIDTH * 0.5);
+        const ty = ps.kind === 'koth' ? ps.kothY : (ps.soccerBall?.y ?? WORLD_HEIGHT * 0.5);
+        const hideArrows = droneMode || Boolean(spectatorInput);
+        for (let slot = 0; slot < 2; slot++) {
+          const arrow = this.flagArrows[slot];
+          const targetCarIdx = slot === 0 ? focusIdx : 1;
+          const showSlot = !hideArrows && (slot === 0 || (playerCount === 2 && focusIdx === 0 && state.cars.length >= 2));
+          const car = showSlot ? state.cars[targetCarIdx] : null;
+          const pos = showSlot ? carRigPositions[targetCarIdx] : null;
+          if (car && pos && !car.eliminated && car.crashTimer <= 0 && car.respawnTimer <= 0 && car.isHuman) {
+            const d = Math.hypot(tx - pos.x, ty - pos.z);
+            arrow.visible = d > 36;
+            if (arrow.visible) {
+              arrow.position.set(pos.x, pos.y + 10.5 + Math.sin(state.time * 7 + slot) * 0.65, pos.z);
+              arrow.rotation.y = -Math.atan2(ty - pos.z, tx - pos.x);
+            }
+          } else {
+            arrow.visible = false;
+          }
+        }
+      }
+    }
 
     // Update 3D Spinning Mystery Power-Up Item Boxes!
     for (let i = 0; i < this.powerUpBoxMeshes.length; i++) {
@@ -1484,19 +1871,34 @@ export class Renderer3D {
         tgtFov = 56;
 
         // Pick lead car (or tracked car in Spectator Auto-Pilot!) for action tracking
+        const forceActionFollow = Boolean(spectatorInput?.actionFollow);
         let leadCar =
           spectatorInput && spectatorInput.trackCarId >= 0
             ? state.cars[spectatorInput.trackCarId]
-            : state.cars[0];
-        if (!spectatorInput || spectatorInput.trackCarId < 0) {
+            : undefined;
+        if (leadCar && leadCar.eliminated) leadCar = undefined;
+        if (!leadCar) {
           for (const c of state.cars) {
-            if (c && (!leadCar || c.totalProgress > leadCar.totalProgress)) {
+            if (c && !c.eliminated && (!leadCar || c.totalProgress > leadCar.totalProgress)) {
               leadCar = c;
             }
           }
         }
 
-        if (phaseIdx === 0 && n > 0 && (!spectatorInput || spectatorInput.trackCarId < 0)) {
+        if (forceActionFollow && (!spectatorInput || spectatorInput.trackCarId < 0)) {
+          // Wipeout Action Drone: stays 100% locked onto the hottest live action across ANY mode!
+          const act = this.pickActionFocus(state);
+          const orbitAng = t * 0.48;
+          const rad = act.distRad + Math.sin(t * 0.6) * 16;
+          tgtX = Math.max(-75, Math.min(WORLD_WIDTH + 75, act.x + Math.cos(orbitAng) * rad));
+          tgtZ = Math.max(-75, Math.min(WORLD_HEIGHT + 75, act.z + Math.sin(orbitAng) * rad));
+          const gH = sampleTerrainHeight(biome, tgtX, tgtZ);
+          tgtY = Math.max(gH + 22, act.y + 44 + Math.cos(t * 0.55) * 12);
+          lookX = act.x + Math.cos(act.angle) * 14;
+          lookZ = act.z + Math.sin(act.angle) * 14;
+          lookY = act.y + 3;
+          tgtFov = 54;
+        } else if (phaseIdx === 0 && n > 0 && (!spectatorInput || spectatorInput.trackCarId < 0)) {
           // Shot 1: Low-altitude weaving FPV drone flying smoothly along the 3D winding road & hills!
           const nodeIdx = Math.floor(((t * 0.058) % 1) * n) % n;
           const aheadIdx = (nodeIdx + 24) % n;

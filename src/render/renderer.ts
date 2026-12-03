@@ -8,9 +8,11 @@ import {
   CameraMode,
   CarDebrisPiece,
   CarState,
+  CtfFlagState,
   GameMode,
   GhostSample,
   HUD_HEIGHT,
+  PartyModeState,
   PlayerCount,
   PowerUpBox,
   SCREEN_HEIGHT,
@@ -55,6 +57,10 @@ export interface RenderContextState {
   /** Active online room code & RTT ping (shown in HUD badge when racing online) */
   onlineRoomCode?: string | null;
   onlinePingMs?: number | null;
+  /** Active Capture the Flag match state (when playing CTF offline or online!) */
+  ctfFlag?: CtfFlagState | null;
+  /** Active Party / Arcade Mode state (Bomb Tag, Derby, Knockout, KOTH, Drift King, Infection, Soccer, Drone Hunt) */
+  partyState?: PartyModeState | null;
 }
 
 export class GameRenderer {
@@ -71,7 +77,7 @@ export class GameRenderer {
 
   private drawCar(car: CarState, time: number, alpha: number): void {
     const ctx = this.ctx;
-    if (car.crashTimer > 0) return;
+    if (car.eliminated || car.crashTimer > 0) return;
 
     // Blink briefly during post-respawn invulnerability
     if (car.invulnTimer > 0 && Math.floor(time * 16) % 2 === 0) {
@@ -275,11 +281,15 @@ export class GameRenderer {
       const label = car.isHuman ? (car.playerSlot === 0 ? 'P1' : 'P2') : car.name;
       ctx.fillText(`${label} #${pos}`, sx + 11, 3);
 
-      // Score & Lap
+      // Score & Lap (or Flags in Capture the Flag!)
       ctx.font = 'bold 9px monospace';
-      ctx.fillStyle = '#f2f6ff';
-      const lapShown = Math.min(car.lap, TOTAL_LAPS);
-      ctx.fillText(`L${lapShown}/${TOTAL_LAPS}`, sx + 11, 14);
+      ctx.fillStyle = state.ctfFlag ? '#facc15' : '#f2f6ff';
+      if (state.ctfFlag) {
+        ctx.fillText(`F:${car.flagScore}/${state.ctfFlag.targetScore}`, sx + 11, 14);
+      } else {
+        const lapShown = Math.min(car.lap, TOTAL_LAPS);
+        ctx.fillText(`L${lapShown}/${TOTAL_LAPS}`, sx + 11, 14);
+      }
 
       // Points & Golden Wrenches
       ctx.fillStyle = '#ffd54f';
@@ -341,23 +351,51 @@ export class GameRenderer {
     const toMapX = (wx: number) => ox + wx * sx;
     const toMapY = (wy: number) => oy + wy * sy;
 
-    // Draw track loop colored by surface
-    const nodes = state.track.nodes;
-    ctx.lineWidth = 3;
-    for (let i = 0; i < nodes.length; i += 3) {
-      const a = nodes[i];
-      const b = nodes[(i + 3) % nodes.length];
-      ctx.strokeStyle = SURFACES[a.surface].particleColor;
-      ctx.beginPath();
-      ctx.moveTo(toMapX(a.x), toMapY(a.y));
-      ctx.lineTo(toMapX(b.x), toMapY(b.y));
-      ctx.stroke();
-    }
+    // Draw track loop colored by surface (or open arena floor & obstacles for CTF!)
+    if (state.track.isArena) {
+      ctx.fillStyle = 'rgba(71, 85, 105, 0.55)';
+      ctx.fillRect(toMapX(62), toMapY(52), (WORLD_WIDTH - 124) * sx, (WORLD_HEIGHT - 104) * sy);
+      ctx.strokeStyle = '#94a3b8';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(toMapX(62), toMapY(52), (WORLD_WIDTH - 124) * sx, (WORLD_HEIGHT - 104) * sy);
+      if (state.track.arenaObstacles) {
+        for (const obs of state.track.arenaObstacles) {
+          ctx.fillStyle = obs.kind === 'bumper' ? '#facc15' : '#cbd5e1';
+          ctx.beginPath();
+          ctx.arc(toMapX(obs.x), toMapY(obs.y), Math.max(1.8, obs.radius * sx), 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      if (state.ctfFlag && state.ctfFlag.active) {
+        const fx = toMapX(state.ctfFlag.x);
+        const fy = toMapY(state.ctfFlag.y);
+        const pulse = 3 + Math.sin(state.time * 9) * 1.4;
+        ctx.strokeStyle = '#facc15';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(fx, fy, pulse + 1.5, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = '#ff3b30';
+        ctx.fillRect(Math.round(fx) - 2, Math.round(fy) - 2, 4, 4);
+      }
+    } else {
+      const nodes = state.track.nodes;
+      ctx.lineWidth = 3;
+      for (let i = 0; i < nodes.length; i += 3) {
+        const a = nodes[i];
+        const b = nodes[(i + 3) % nodes.length];
+        ctx.strokeStyle = SURFACES[a.surface].particleColor;
+        ctx.beginPath();
+        ctx.moveTo(toMapX(a.x), toMapY(a.y));
+        ctx.lineTo(toMapX(b.x), toMapY(b.y));
+        ctx.stroke();
+      }
 
-    // Start/finish marker
-    const sn = state.track.startNode;
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(Math.round(toMapX(sn.x)) - 2, Math.round(toMapY(sn.y)) - 2, 4, 4);
+      // Start/finish marker
+      const sn = state.track.startNode;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(Math.round(toMapX(sn.x)) - 2, Math.round(toMapY(sn.y)) - 2, 4, 4);
+    }
 
     // Active wrenches
     ctx.fillStyle = '#ffd54f';
@@ -575,14 +613,29 @@ export class GameRenderer {
     const shakeX = state.shakeAmount > 0.2 ? Math.round((Math.random() - 0.5) * state.shakeAmount * 2) : 0;
     const shakeY = state.shakeAmount > 0.2 ? Math.round((Math.random() - 0.5) * state.shakeAmount * 2) : 0;
 
-    // Smooth 2D follow camera centered on P1 across the full 1024x640 rally world!
+    // Smooth 2D follow camera centered on P1 (or following live action when P1 is wiped out!)
     const alpha = state.interpAlpha;
-    const focus = state.cars.find((c) => c.playerSlot === 0) ?? state.cars[0];
+    let focus = state.cars.find((c) => c.playerSlot === 0) ?? state.cars[0];
+    if (focus && (focus.eliminated || focus.crashTimer > 0 || focus.respawnTimer > 0.34)) {
+      const ps = state.partyState;
+      if (ps?.kind === 'bomb_tag' && ps.bombCarrierId >= 0 && state.cars[ps.bombCarrierId] && !state.cars[ps.bombCarrierId].eliminated) {
+        focus = state.cars[ps.bombCarrierId];
+      } else {
+        const aliveOther = state.cars
+          .filter((c) => c.id !== focus.id && !c.eliminated && c.crashTimer <= 0)
+          .sort((a, b) => b.totalProgress - a.totalProgress)[0];
+        if (aliveOther) focus = aliveOther;
+      }
+    }
     const viewH = SCREEN_HEIGHT - HUD_HEIGHT;
     const fx = focus ? focus.prevX + (focus.x - focus.prevX) * alpha : WORLD_WIDTH * 0.5;
     const fy = focus ? focus.prevY + (focus.y - focus.prevY) * alpha : WORLD_HEIGHT * 0.5;
-    const lookX = focus ? fx + Math.cos(focus.angle) * 28 : WORLD_WIDTH * 0.5;
-    const lookY = focus ? fy + Math.sin(focus.angle) * 22 : WORLD_HEIGHT * 0.5;
+    let lookX = focus ? fx + Math.cos(focus.angle) * 28 : WORLD_WIDTH * 0.5;
+    let lookY = focus ? fy + Math.sin(focus.angle) * 22 : WORLD_HEIGHT * 0.5;
+    if (state.partyState?.kind === 'soccer' && state.partyState.soccerBall && state.cars[0]?.crashTimer > 0) {
+      lookX = state.partyState.soccerBall.x;
+      lookY = state.partyState.soccerBall.y;
+    }
     const camX = Math.max(0, Math.min(WORLD_WIDTH - SCREEN_WIDTH, Math.round(lookX - SCREEN_WIDTH * 0.5)));
     const camY = Math.max(0, Math.min(WORLD_HEIGHT - viewH, Math.round(lookY - viewH * 0.5)));
 
@@ -674,6 +727,103 @@ export class GameRenderer {
         ctx.fillRect(px - 2, py - 3, 1, 5);
         ctx.fillRect(px + 1, py - 3, 1, 5);
       }
+    }
+
+    // 2b. Live Capture the Flag Beacon + Player Direction Pointer in 2D Retro Mode!
+    if (state.ctfFlag && state.ctfFlag.active) {
+      const fl = state.ctfFlag;
+      const pulse = 15 + Math.sin(state.time * 7) * 3.5;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(250, 204, 21, 0.85)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(fl.x, fl.y, pulse, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(250, 204, 21, 0.16)';
+      ctx.beginPath();
+      ctx.arc(fl.x, fl.y, 17, 0, Math.PI * 2);
+      ctx.fill();
+      // Flag pole & waving red/gold pennant
+      ctx.fillStyle = '#ffe066';
+      ctx.fillRect(Math.round(fl.x) - 1, Math.round(fl.y) - 18, 2, 19);
+      const wave = Math.round(Math.sin(state.time * 10) * 2);
+      ctx.fillStyle = '#ff3b30';
+      ctx.fillRect(Math.round(fl.x) + 1, Math.round(fl.y) - 18, 12, 7);
+      ctx.fillStyle = '#facc15';
+      ctx.fillRect(Math.round(fl.x) + 1, Math.round(fl.y) - 18, 6, 3);
+      ctx.fillRect(Math.round(fl.x) + 7, Math.round(fl.y) - 15 + Math.min(1, wave), 6, 4);
+
+      // Subtle golden arrow ring around the player car pointing straight to the Flag!
+      if (focus && focus.crashTimer <= 0 && focus.respawnTimer <= 0) {
+        const ang = Math.atan2(fl.y - fy, fl.x - fx);
+        const ax = fx + Math.cos(ang) * 18;
+        const ay = fy + Math.sin(ang) * 18;
+        ctx.translate(ax, ay);
+        ctx.rotate(ang);
+        ctx.fillStyle = '#facc15';
+        ctx.beginPath();
+        ctx.moveTo(6, 0);
+        ctx.lineTo(-3, -4);
+        ctx.lineTo(-3, 4);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // 2c. Live Party Mode 2D Retro Visuals (Storm Ring, KOTH Dome, Soccer Ball, Bomb Carrier, Infected Glow)
+    const ps = state.partyState;
+    if (ps) {
+      ctx.save();
+      if (ps.kind === 'derby') {
+        ctx.strokeStyle = 'rgba(255, 75, 25, 0.85)';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.arc(WORLD_WIDTH * 0.5, WORLD_HEIGHT * 0.5, ps.derbyRingRadius, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (ps.kind === 'koth') {
+        const kCol = ps.kothContested ? '#facc15' : ps.kothOwnerId >= 0 ? (state.cars[ps.kothOwnerId]?.primaryColor ?? '#38bdf8') : '#38bdf8';
+        ctx.fillStyle = `${kCol}28`;
+        ctx.strokeStyle = kCol;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(ps.kothX, ps.kothY, ps.kothRadius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      } else if (ps.kind === 'soccer' && ps.soccerBall) {
+        const b = ps.soccerBall;
+        ctx.fillStyle = 'rgba(0,0,0,0.35)';
+        ctx.beginPath();
+        ctx.arc(b.x + 3, b.y + 4, b.radius * 0.9, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#f8fafc';
+        ctx.beginPath();
+        ctx.arc(b.x, b.y - b.z * 0.65, b.radius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#111827';
+        ctx.lineWidth = 3;
+        ctx.stroke();
+      } else if (ps.kind === 'bomb_tag' && ps.bombCarrierId >= 0) {
+        const carrier = state.cars[ps.bombCarrierId];
+        if (carrier && !carrier.eliminated) {
+          ctx.strokeStyle = Math.sin(state.time * 18) > 0 ? '#ff3b30' : '#facc15';
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.arc(carrier.x, carrier.y, 15 + Math.sin(state.time * 12) * 2, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      } else if (ps.kind === 'infection') {
+        for (const c of state.cars) {
+          if (c.infected && !c.eliminated) {
+            ctx.strokeStyle = '#4ade80';
+            ctx.lineWidth = 2.5;
+            ctx.beginPath();
+            ctx.arc(c.x, c.y, 13, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+        }
+      }
+      ctx.restore();
     }
 
     // 3. Ground layer ghost + ground layer cars (non-airborne)

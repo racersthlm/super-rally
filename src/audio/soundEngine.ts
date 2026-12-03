@@ -763,6 +763,28 @@ export class SoundEngine {
     }
   }
 
+  /** Crisp Drag Racing Contest shift & wheelspin SFX! */
+  playDragShift(quality: 'perfect' | 'good' | 'early' | 'late', wheelspin = false): void {
+    if (wheelspin) {
+      this.playSample('tireSqueal', 0.85, 1.18, 0, { maxDur: 0.95, endRate: 1.02, fadeOut: 0.22 });
+      this.playSample('turboSpool', 0.75, 1.1, 0, { maxDur: 0.45, fadeOut: 0.15 });
+      return;
+    }
+    if (quality === 'perfect') {
+      this.playSample('gearShift', 1.05, 1.12, 0);
+      this.playSample('turboFlutter', 0.95, 1.15, 0.03);
+      this.playSample('backfire', 1.1, 1.08, 0.05);
+    } else if (quality === 'good') {
+      this.playSample('gearShift', 0.9, 1.0, 0);
+      this.playSample('turboFlutter', 0.45, 1.0, 0.04);
+    } else if (quality === 'early') {
+      this.playSample('gearShift', 0.75, 0.72, 0);
+    } else {
+      this.playSample('gearShift', 0.85, 1.28, 0);
+      this.playSample('bumpRear', 0.55, 0.88, 0.02);
+    }
+  }
+
   /** Real Automotive Horn (Pitch-Shifted Slightly Per Car for Variety!) */
   playHonk(carId = 0, doubleHonk = true): void {
     const pitches = [1.0, 0.92, 1.1, 0.85];

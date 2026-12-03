@@ -182,6 +182,11 @@ export function sampleTerrainHeight(biome: BiomeType, x: number, y: number): num
       h = Math.max(0, 14 + andeanClimb + eastSpire + westSpire + crevasse + ridge);
       break;
     }
+
+    case 'stadium': {
+      // Razor-flat floodlit Rally Soccer stadium pitch!
+      return 6;
+    }
   }
 
   return Math.max(0, h) * edgeFade;

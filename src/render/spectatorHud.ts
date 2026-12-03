@@ -15,6 +15,7 @@ export interface SpectatorHUDCallbacks {
   onToggleAutoPilot: () => void;
   onTogglePointerLock: () => void;
   onSelectTrackCar: (carId: number) => void;
+  onDroneStrike?: (strikeIdx: 0 | 1 | 2 | 3) => void;
   onToggleRtx: () => void;
   onToggleMute: () => void;
   onRestartRace: () => void;
@@ -58,6 +59,8 @@ export class SpectatorHUD {
   private perimeterPillEl: HTMLElement | null = null;
   private reticleEl: HTMLElement | null = null;
   private finishPillEl: HTMLElement | null = null;
+  private strikeBtns: HTMLElement[] = [];
+  private isDroneHunt = false;
 
   private onSelectTrackCar: ((carId: number) => void) | null = null;
 
@@ -71,16 +74,21 @@ export class SpectatorHUD {
     callbacks: SpectatorHUDCallbacks,
     isOnline = false,
     rtxEnabled = false,
+    isDroneHunt = false,
+    customBadge?: string,
   ): void {
     this.onSelectTrackCar = callbacks.onSelectTrackCar;
     this.isOnline = isOnline;
+    this.isDroneHunt = isDroneHunt;
 
-    const offlineControls = isOnline
-      ? `<span class="online-hud-pill" id="spec-online-pill" style="display:none;"></span>`
-      : `
-          <button class="mini-btn" id="spec-prev-stage" title="Previous Stage">&#8592;</button>
-          <button class="mini-btn" id="spec-next-stage" title="Next Stage">&#8594;</button>
-        `;
+    const badgeText = customBadge ?? (isDroneHunt ? '🛸 DRONE BOSS' : isOnline ? 'LIVE SPEC' : 'DRONE CAM');
+    const offlineControls =
+      isOnline || Boolean(customBadge)
+        ? `<span class="online-hud-pill" id="spec-online-pill" style="display:none;"></span>`
+        : `
+            <button class="mini-btn" id="spec-prev-stage" title="Previous Stage">&#8592;</button>
+            <button class="mini-btn" id="spec-next-stage" title="Next Stage">&#8594;</button>
+          `;
     const restartBtn = isOnline
       ? ''
       : `<button class="mini-btn" id="spec-restart-btn" title="Restart Race (R)">Restart</button>`;
@@ -100,7 +108,7 @@ export class SpectatorHUD {
         <div class="spec-top-left">
           <div class="spec-stage-card">
             <div class="spec-stage-top">
-              <span class="spec-live-badge"><span class="pulse-dot"></span>${isOnline ? 'LIVE SPEC' : 'DRONE CAM'}</span>
+              <span class="spec-live-badge"><span class="pulse-dot"></span>${badgeText}</span>
               <span class="spec-stage-name" id="spec-stage-label">${String(stageIndex + 1).padStart(2, '0')} ${stageName}</span>
               <span class="spec-timer" id="spec-timer">0:00.0</span>
             </div>
@@ -139,6 +147,18 @@ export class SpectatorHUD {
         <div class="broadcast-feed" id="spec-broadcast-feed"></div>
 
         <div class="spec-bottom-dock">
+          ${
+            isDroneHunt
+              ? `
+                <div class="drone-strike-bar" id="drone-strike-bar">
+                  <button class="drone-strike-btn ready" id="ds-btn-0" data-strike="0"><kbd>Q</kbd> 💣 Mine <span class="ds-cd" id="ds-cd-0">READY</span></button>
+                  <button class="drone-strike-btn ready" id="ds-btn-1" data-strike="1"><kbd>E</kbd> 🛢️ Oil <span class="ds-cd" id="ds-cd-1">READY</span></button>
+                  <button class="drone-strike-btn ready" id="ds-btn-2" data-strike="2"><kbd>R</kbd> ❄️ Cryo <span class="ds-cd" id="ds-cd-2">READY</span></button>
+                  <button class="drone-strike-btn ready" id="ds-btn-3" data-strike="3"><kbd>F</kbd> ⚡ EMP <span class="ds-cd" id="ds-cd-3">READY</span></button>
+                </div>
+              `
+              : ''
+          }
           <div class="spec-perimeter-pill hidden" id="spec-perimeter-pill">ARENA PERIMETER REACHED</div>
           <div class="spec-telemetry-bar">
             <span class="spec-tel-chip"><strong>ALT</strong> <span id="spec-alt">0m</span></span>
@@ -191,6 +211,19 @@ export class SpectatorHUD {
     this.perimeterPillEl = container.querySelector('#spec-perimeter-pill');
     this.reticleEl = container.querySelector('#spec-reticle');
     this.finishPillEl = container.querySelector('#spec-finish-pill');
+    this.strikeBtns = [0, 1, 2, 3]
+      .map((i) => container.querySelector(`#ds-btn-${i}`) as HTMLElement | null)
+      .filter((el): el is HTMLElement => el !== null);
+
+    if (callbacks.onDroneStrike) {
+      const fire = callbacks.onDroneStrike;
+      this.strikeBtns.forEach((btn, idx) => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          fire(idx as 0 | 1 | 2 | 3);
+        });
+      });
+    }
 
     const bindStop = (sel: string, fn: () => void): void => {
       container.querySelector(sel)?.addEventListener('click', (e) => {
@@ -289,19 +322,55 @@ export class SpectatorHUD {
       this.stageLabelEl.textContent = `${String(state.stageIndex + 1).padStart(2, '0')} ${state.track.def.name}`;
     }
     if (this.timerEl) {
-      this.timerEl.textContent = formatClock(state.raceTime);
+      if (state.ctfFlag) {
+        this.timerEl.textContent = state.ctfFlag.suddenDeath ? 'SUDDEN DEATH' : formatClock(state.ctfFlag.timeRemaining);
+      } else if (state.partyState) {
+        const ps = state.partyState;
+        this.timerEl.textContent =
+          ps.kind === 'bomb_tag'
+            ? `💣 ${ps.bombTimer.toFixed(1)}s`
+            : ps.kind === 'knockout'
+              ? `⚡ ${ps.knockoutTimer.toFixed(1)}s`
+              : ps.suddenDeath
+                ? 'GOLDEN GOAL'
+                : formatClock(ps.timeRemaining);
+      } else {
+        this.timerEl.textContent = formatClock(state.raceTime);
+      }
     }
 
-    // 1. Live clickable P1-P4 Race Tower
+    // 1. Live clickable P1-P4 Race / Mode Tower
     if (this.leaderboardEl) {
+      const ps = state.partyState;
       const sorted = [...state.cars].sort((a, b) => {
+        if (state.ctfFlag) return b.flagScore - a.flagScore || a.id - b.id;
+        if (ps) {
+          if (a.eliminated !== b.eliminated) return a.eliminated ? 1 : -1;
+          if (ps.kind === 'derby' && b.lives !== a.lives) return b.lives - a.lives;
+          if (ps.kind === 'koth' || ps.kind === 'drift_king' || ps.kind === 'infection') {
+            return b.modeScore - a.modeScore || a.id - b.id;
+          }
+        }
         if (a.finished && b.finished) return a.finishOrder - b.finishOrder;
         if (a.finished) return -1;
         if (b.finished) return 1;
         return b.totalProgress - a.totalProgress;
       });
+      const statFor = (c: (typeof state.cars)[number]): string => {
+        if (c.eliminated) return '💀 OUT';
+        if (state.ctfFlag) return `🚩${c.flagScore}`;
+        if (ps) {
+          if (ps.kind === 'bomb_tag') return c.id === ps.bombCarrierId ? '💣' : 'OK';
+          if (ps.kind === 'derby' || ps.kind === 'drone_hunt') return `❤️${c.lives}`;
+          if (ps.kind === 'koth') return `👑${Math.floor(c.modeScore)}`;
+          if (ps.kind === 'drift_king') return `${Math.floor(c.modeScore / 100) / 10}k`;
+          if (ps.kind === 'infection') return c.infected ? '🦠' : '🛡️';
+          if (ps.kind === 'soccer') return c.team === 0 ? 'RED' : 'BLU';
+        }
+        return c.finished ? 'FIN' : `L${Math.min(c.lap, TOTAL_LAPS)}/${TOTAL_LAPS}`;
+      };
       const sig = sorted
-        .map((c) => `${c.id}:${Math.min(c.lap, TOTAL_LAPS)}:${c.finished ? 1 : 0}:${tel.trackCarId === c.id ? 1 : 0}`)
+        .map((c) => `${c.id}:${statFor(c)}:${tel.trackCarId === c.id ? 1 : 0}`)
         .join('|');
       if (sig !== this.lastLeaderboardSig) {
         this.lastLeaderboardSig = sig;
@@ -309,10 +378,11 @@ export class SpectatorHUD {
         sorted.forEach((car, idx) => {
           const row = document.createElement('button');
           row.className = `spec-tower-row${tel.trackCarId === car.id ? ' tracked' : ''}`;
-          row.title = `Click to track ${car.name}`;
+          if (car.eliminated) row.style.opacity = '0.45';
+          row.title = car.eliminated ? `${car.name} (Eliminated)` : `Click to track ${car.name}`;
           row.addEventListener('click', (e) => {
             e.stopPropagation();
-            this.onSelectTrackCar?.(car.id);
+            if (!car.eliminated) this.onSelectTrackCar?.(car.id);
           });
 
           const pos = document.createElement('span');
@@ -329,7 +399,7 @@ export class SpectatorHUD {
 
           const lap = document.createElement('span');
           lap.className = 'spec-car-lap';
-          lap.textContent = car.finished ? 'FIN' : `L${Math.min(car.lap, TOTAL_LAPS)}/${TOTAL_LAPS}`;
+          lap.textContent = statFor(car);
 
           row.append(pos, dot, name, lap);
           this.leaderboardEl!.appendChild(row);
@@ -431,6 +501,22 @@ export class SpectatorHUD {
     if (this.reticleEl) {
       this.reticleEl.classList.toggle('perimeter', tel.atPerimeter);
       this.reticleEl.classList.toggle('hidden', tel.autoPilot);
+    }
+
+    // 5. Armed Drone Boss Strike Hotbar Cooldowns
+    if (this.isDroneHunt && state.partyState && state.partyState.kind === 'drone_hunt') {
+      const cds = state.partyState.droneCooldowns;
+      for (let i = 0; i < this.strikeBtns.length; i++) {
+        const btn = this.strikeBtns[i];
+        const cdEl = btn.querySelector('.ds-cd');
+        const rem = cds[i] ?? 0;
+        const ready = rem <= 0.05;
+        btn.classList.toggle('ready', ready);
+        btn.classList.toggle('cooling', !ready);
+        if (cdEl) {
+          cdEl.textContent = ready ? 'READY' : `${rem.toFixed(1)}s`;
+        }
+      }
     }
   }
 }

@@ -6,6 +6,8 @@ export const WORLD_WIDTH = 1280;
 export const WORLD_HEIGHT = 800;
 export const FIXED_DT = 1 / 60;
 export const TOTAL_LAPS = 4;
+export const CTF_TARGET_FLAGS = 7;
+export const CTF_TIME_LIMIT = 150;
 
 export enum SurfaceType {
   Wall = 0,
@@ -59,7 +61,8 @@ export type BiomeType =
   | 'nordic'
   | 'jungle'
   | 'mediterranean'
-  | 'glacier';
+  | 'glacier'
+  | 'stadium';
 
 export type WeatherType = 'clear' | 'rain' | 'snow' | 'dust' | 'petals' | 'ash';
 
@@ -193,6 +196,179 @@ export interface TrackPropState {
   respawnTimer: number;
 }
 
+export type ArenaObstacleKind = 'boulder' | 'pillar' | 'barrier' | 'bumper';
+
+export interface ArenaObstacle {
+  x: number;
+  y: number;
+  kind: ArenaObstacleKind;
+  /** Circular collision radius (used for boulder/pillar/bumper, and bounding sphere for barrier) */
+  radius: number;
+  /** Oriented box half-extents for rectangular 'barrier' obstacles (containers, walls, logs) */
+  halfW?: number;
+  halfH?: number;
+  angle?: number;
+  /** 3D height in world units — cars airborne higher than this can jump right over it! */
+  height: number;
+  /** Optional custom hex color accent (e.g. painted shipping containers or neon bumpers) */
+  color?: string;
+}
+
+export interface ArenaSurfaceZone {
+  x: number;
+  y: number;
+  radiusX: number;
+  radiusY: number;
+  angle?: number;
+  surface: SurfaceType;
+  shape?: 'ellipse' | 'rect' | 'ring';
+  innerFrac?: number;
+}
+
+export interface ArenaRampSpec {
+  x: number;
+  y: number;
+  angle: number;
+  halfLen: number;
+  halfWidth: number;
+  launchVz: number;
+}
+
+export interface CtfArenaDefinition {
+  id: string;
+  name: string;
+  subtitle: string;
+  biome: BiomeType;
+  weather: WeatherType;
+  hasTornado?: boolean;
+  isSoccerPitch?: boolean;
+  goalHalfWidth?: number;
+  isDragStrip?: boolean;
+  dragStartX?: number;
+  dragFinishX?: number;
+  baseSurface: SurfaceType;
+  featuredSurfaces: SurfaceType[];
+  zones: ArenaSurfaceZone[];
+  obstacles: ArenaObstacle[];
+  ramps: ArenaRampSpec[];
+  flagSpots: Array<{ x: number; y: number }>;
+  wrenchSpots: Array<{ x: number; y: number }>;
+  spawns: Array<{ x: number; y: number; angle: number }>;
+}
+
+export interface SoccerBallState {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  radius: number;
+  rotX: number;
+  rotZ: number;
+  lastTouchCarId: number;
+}
+
+export type PartyModeKind =
+  | 'bomb_tag'
+  | 'derby'
+  | 'knockout'
+  | 'koth'
+  | 'drift_king'
+  | 'infection'
+  | 'soccer'
+  | 'drone_hunt'
+  | 'drag_race';
+
+export type OnlineMatchMode = 'race' | 'ctf' | PartyModeKind;
+
+export interface DragCarState {
+  carId: number;
+  gear: number; // 0 = staging, 1..6 = driving gears
+  rpm: number; // 900..8200
+  maxRpm: number; // 8000
+  launchMinRpm: number;
+  launchMaxRpm: number;
+  shiftMinRpm: number;
+  shiftMaxRpm: number;
+  wheelspinTimer: number;
+  bogTimer: number;
+  surgeTimer: number;
+  redlineTimer: number;
+  launchRating: string;
+  lastShiftText: string;
+  lastShiftColor: string;
+  lastShiftTimer: number;
+  perfectShifts: number;
+  totalShifts: number;
+  trapSpeedKmh: number;
+  etTime: number | null;
+  aiLaunchRpm: number;
+  aiShiftTargetRpm: number;
+  aiSkillTier: number;
+  aiReactionDelay: number;
+  aiShiftHoldTimer: number;
+  aiUsesNitro: boolean;
+}
+
+export interface PartyModeState {
+  kind: PartyModeKind;
+  timeRemaining: number;
+  suddenDeath: boolean;
+  matchOver: boolean;
+  winnerLabel: string;
+  winnerColor: string;
+  /** Bomb Tag */
+  bombCarrierId: number;
+  bombTimer: number;
+  bombRound: number;
+  bombPassCooldown: number;
+  /** Demolition Derby */
+  derbyRingRadius: number;
+  /** Knockout Elimination */
+  knockoutTimer: number;
+  knockoutRound: number;
+  /** King of the Hill */
+  kothX: number;
+  kothY: number;
+  kothRadius: number;
+  kothMoveTimer: number;
+  kothTargetScore: number;
+  kothContested: boolean;
+  kothOwnerId: number;
+  /** Rally Soccer */
+  soccerBall: SoccerBallState | null;
+  soccerScore: [number, number]; // [Red Team (0,2), Blue Team (1,3)]
+  soccerTargetGoals: number;
+  soccerGoalPause: number;
+  /** Drone vs. Drivers */
+  droneCooldowns: [number, number, number, number]; // [Mine, Oil, Cryo, EMP]
+  droneMaxCooldowns: [number, number, number, number];
+  droneAimX: number;
+  droneAimY: number;
+  droneTakedowns: number;
+  droneTargetLaps: number;
+  /** Drag Racing Contest (Quarter-Mile RPM Launch + 6-Speed Spacebar Shift!) */
+  dragCars?: DragCarState[];
+  dragStartX: number;
+  dragFinishX: number;
+  dragStaging: boolean;
+  dragSoloGhost?: boolean;
+}
+
+export interface CtfFlagState {
+  active: boolean;
+  x: number;
+  y: number;
+  seq: number;
+  /** Brief flash/pulse timer right when a new flag spawns */
+  spawnPulse: number;
+  lastScorerId: number;
+  targetScore: number;
+  timeRemaining: number;
+  suddenDeath: boolean;
+}
+
 export interface BakedTrack {
   def: TrackDefinition;
   nodes: SampledNode[];
@@ -218,6 +394,17 @@ export interface BakedTrack {
   wrenchSpots: Array<{ x: number; y: number; layer: 0 | 1 }>;
   /** Start/finish gantry position */
   startNode: SampledNode;
+  /** Open-arena Capture the Flag & Party fields (undefined on normal rally spline stages) */
+  isArena?: boolean;
+  isSoccerPitch?: boolean;
+  goalHalfWidth?: number;
+  isDragStrip?: boolean;
+  dragStartX?: number;
+  dragFinishX?: number;
+  arenaBounds?: { minX: number; maxX: number; minY: number; maxY: number; cornerRadius: number };
+  arenaObstacles?: ArenaObstacle[];
+  flagSpots?: Array<{ x: number; y: number }>;
+  arenaSpawns?: Array<{ x: number; y: number; angle: number }>;
 }
 
 export interface CarUpgrades {
@@ -548,9 +735,20 @@ export interface CarState {
 
   /** Scoring & Service Park economy */
   points: number;
+  flagScore: number;
   wrenches: number;
   stageWrenches: number;
   upgrades: CarUpgrades;
+
+  /** Arcade & Party Mode per-car state (Bomb Tag, Derby, Knockout, KOTH, Drift King, Infection, Soccer, Drone Hunt) */
+  eliminated: boolean;
+  lives: number;
+  modeScore: number;
+  infected: boolean;
+  team: 0 | 1; // 0 = Red Team, 1 = Blue Team (Rally Soccer)
+  driftBank: number;
+  driftCombo: number;
+  driftComboTimer: number;
 
   /** GTA-style directional arcade damage & visible 4-corner spring-damper suspension */
   damage: CarDamageState;
@@ -596,7 +794,14 @@ export interface GhostSample {
   z: number;
 }
 
-export type GameMode = 'championship' | 'single' | 'timetrial' | 'online' | 'spectator';
+export type GameMode =
+  | 'championship'
+  | 'single'
+  | 'timetrial'
+  | 'ctf'
+  | PartyModeKind
+  | 'online'
+  | 'spectator';
 export type CameraMode = 'chase3d' | 'overhead3d' | 'retro2d';
 export type PlayerCount = 1 | 2;
 export type GamePhase =

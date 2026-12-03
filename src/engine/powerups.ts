@@ -1,4 +1,5 @@
 import { POWERUP_DEFS, rollRandomPowerUp } from '../config/powerups';
+import { arenaSignedDist } from '../tracks/ctfArenaBaker';
 import {
   BakedTrack,
   CarState,
@@ -14,13 +15,54 @@ let nextHazardId = 1;
 /** Target hover height for Anti-Gravity (~3 meters above a 3.6-unit car!) */
 export const ANTIGRAV_HOVER_Z = 11.5;
 
-/** Pick a genuinely random, well-spaced spot on the track away from start gantry, other boxes, and cars */
+/** Pick a genuinely random, well-spaced spot on the track (or anywhere open in a CTF Arena!) away from obstacles, other boxes, and cars */
 function pickRandomTrackSpot(
   track: BakedTrack,
   boxes: PowerUpBox[],
   cars: CarState[],
   ignoreBox?: PowerUpBox,
 ): { x: number; y: number; layer: 0 | 1 } {
+  if (track.isArena && track.arenaBounds) {
+    const ab = track.arenaBounds;
+    const obsList = track.arenaObstacles ?? [];
+    for (let attempt = 0; attempt < 40; attempt++) {
+      const x = ab.minX + 46 + Math.random() * (ab.maxX - ab.minX - 92);
+      const y = ab.minY + 46 + Math.random() * (ab.maxY - ab.minY - 92);
+      const { sd } = arenaSignedDist(x, y, ab.minX, ab.maxX, ab.minY, ab.maxY, ab.cornerRadius);
+      if (sd > -26) continue;
+
+      let blocked = false;
+      for (const obs of obsList) {
+        if (Math.hypot(x - obs.x, y - obs.y) < obs.radius + 26) {
+          blocked = true;
+          break;
+        }
+      }
+      if (blocked) continue;
+      for (const other of boxes) {
+        if (other === ignoreBox || !other.active) continue;
+        if (Math.hypot(other.x - x, other.y - y) < 110) {
+          blocked = true;
+          break;
+        }
+      }
+      if (blocked) continue;
+      for (const c of cars) {
+        if (Math.hypot(c.x - x, c.y - y) < 68) {
+          blocked = true;
+          break;
+        }
+      }
+      if (blocked) continue;
+      return { x, y, layer: 0 };
+    }
+    // Fallback to a known clear flagSpot
+    if (track.flagSpots && track.flagSpots.length > 0) {
+      const s = track.flagSpots[Math.floor(Math.random() * track.flagSpots.length)];
+      return { x: s.x, y: s.y, layer: 0 };
+    }
+  }
+
   const nodes = track.nodes;
   const n = nodes.length;
   for (let attempt = 0; attempt < 28; attempt++) {
@@ -137,7 +179,7 @@ export function updatePowerUpBoxes(
     }
 
     for (const car of cars) {
-      if (car.crashTimer > 0 || car.respawnTimer > 0) continue;
+      if (car.eliminated || car.crashTimer > 0 || car.respawnTimer > 0) continue;
       if (car.layer !== b.layer) continue;
       if (car.z > 16) continue;
       const dist = Math.hypot(car.x - b.x, car.y - b.y);
@@ -189,7 +231,7 @@ function findRivalAhead(car: CarState, cars: CarState[]): CarState | null {
 
   for (const other of cars) {
     if (other.id === car.id) continue;
-    if (other.crashTimer > 0 || other.respawnTimer > 0) continue;
+    if (other.eliminated || other.crashTimer > 0 || other.respawnTimer > 0) continue;
     const progDiff = other.totalProgress - car.totalProgress;
     if (progDiff > 0.002 && progDiff < bestAheadDiff) {
       bestAheadDiff = progDiff;
@@ -737,7 +779,7 @@ export function updatePowerUpHazards(
 
     // 4. Car impact checks for Oil, Mine, Rocket, Ice Wave!
     for (const car of cars) {
-      if (car.crashTimer > 0 || car.respawnTimer > 0) continue;
+      if (car.eliminated || car.crashTimer > 0 || car.respawnTimer > 0) continue;
       if (car.id === h.ownerId && h.armTimer > 0) continue;
       if (car.layer !== h.layer) continue;
 

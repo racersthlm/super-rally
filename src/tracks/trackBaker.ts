@@ -369,6 +369,18 @@ function biomePalette(biome: BiomeType): {
         treeMid: rgb(72, 146, 184),
         treeDark: rgb(36, 86, 124),
       };
+    case 'stadium':
+      return {
+        grass1: rgb(36, 142, 62),
+        grass2: rgb(28, 122, 52),
+        grass3: rgb(52, 168, 78),
+        hillDark: rgb(22, 92, 42),
+        wallTop: rgb(242, 246, 252),
+        wallSide: rgb(56, 72, 98),
+        treeLight: rgb(62, 168, 82),
+        treeMid: rgb(34, 118, 54),
+        treeDark: rgb(18, 72, 34),
+      };
   }
 }
 

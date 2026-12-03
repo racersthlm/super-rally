@@ -16,10 +16,21 @@ No download or account required. Open the link in any modern desktop browser, or
 - **✨ Insane RTX Graphics Mode (`G`)**: Optional GPU-heavy rendering mode featuring **4096×4096 shadows**, real-time **CubeCamera live reflections**, **Ground-Truth Ambient Occlusion (`GTAOPass`)**, **HDR `UnrealBloomPass`**, custom GLSL **Volumetric God-Rays & Anamorphic Headlight Flares**, and dynamic underglow/brake lights.
 - **Game Modes**:
   - **Championship** — Race all 16 global stages, collect Golden Wrenches to repair on-track and buy **Service Park** upgrades (Tires & Grip, Mud Suspension, Turbo Accel, Top Speed).
+  - **🎮 10 Arcade & Party Modes** *(playable in 1P vs AI, 2P Split-Screen & Online Multiplayer!)*:
+    - **🚩 Capture the Flag** — Race rivals to the beacon across 6 Open 3D Arenas; first to **7 flags** (2:30 clock + Sudden Death).
+    - **🚦 Drag Racing Contest** — 4-lane quarter-mile shootout (plus **👻 Solo Ghost Mode** racing door-to-door against your saved Personal Best ghost!) on **Thunder Mile Dragway**! Feather throttle (`W`/`↑`) on the NHRA Christmas Tree to hold RPM inside the green **Launch Sweet-Spot** (too high = tire wheelspin, too low = bogged start), then time all 5 manual upshifts (`1 → 6`) inside the tight green RPM window with **`Space`** (P1) / **`Enter`** (P2)!
+    - **💣 Bomb Tag** — Hot-potato ticking 3D Time Bomb bolted to the carrier's roof; ram rivals to pass it before `0.0` explodes!
+    - **💥 Demolition Derby** — 3 lives, amplified directional crash damage, and a shrinking crimson plasma storm ring!
+    - **⚡ Knockout Race** — High-stakes elimination on all 16 Rally Stages: last place explodes every 25 seconds until the 1v1 finale!
+    - **👑 King of the Hill** — Hold the glowing, relocating Capture Dome to 100 points while ramming & blasting intruders out!
+    - **🔥 Drift King** — 2:00 Gymkhana score battle chaining `1x → 8x` multipliers across 2WD drifts, big air ramps, and apex cones!
+    - **🦠 Infection** — 1 glowing toxic Infected Hunter vs. Survivors trying to evade for 2:00 across open 3D arenas!
+    - **⚽ Rally Soccer** — 2v2 floodlit stadium pitch (**Super Rally Pitch**) with two 3D goals, corner ramps, and a giant bouncy physics soccer ball (first to 5 + Golden Goal OT)!
+    - **🛸 Drone vs. Drivers** — 1v3 asymmetric boss mode! Fly the Armed 3D Drone overhead (`[Q]` Mine, `[E]` Oil, `[R]` Cryo Strike, `[F]` EMP Shock) to wreck racers below before they finish 3 laps!
   - **Single Stage** — Jump straight into any of the 16 stages.
   - **Time Trial** — Solo hot-lapping with saved best lap records and a live ghost car.
   - **2-Player Local** — Split-screen 3D Chase or shared overhead racing on one keyboard/gamepads.
-  - **Online Multiplayer & Flyable Drone Spectator** — Create public or private rooms, share an invite link (`?room=CODE`), pick liveries, or toggle **🛸 Drone Spectator** (even mid-race!) to fly your own 3D cinema drone freely around the live multiplayer race arena (`WASD` fly, `Space`/`C` altitude, drag/double-click look, `1`–`4` track cars, `P` Auto-Pilot).
+  - **Online Multiplayer & Flyable Drone Spectator** — Create public or private rooms for **Rally Race** or any of the **10 Party Modes**, share an invite link (`?room=CODE`), pick liveries, or toggle **🛸 Drone Spectator** (even mid-race!) to fly your own 3D cinema drone freely around the live arena (`WASD` fly, `Space`/`C` altitude, drag/double-click look, `1`–`4` track cars, `P` Auto-Pilot). Whenever you are wiped out in any game mode, the camera automatically enters **Action Drone Mode** to follow the live action!
 - **Mixed-Surface Physics & Directional Damage**: Distinct grip, drift, and drag across Tarmac, Wet Tarmac, Gravel, Mud, Water, Snow, and Jump Ramps — plus 4-corner spring-damper suspension, flying body panels (bumpers, hood, doors, spoiler), and rescue-helicopter crash recovery.
 - **12 Crazy Power-Ups**:
   - Mystery Boxes spawn at random track locations, relocate to a new random spot every respawn, and reshuffle on every new lap.
@@ -61,6 +72,17 @@ No download or account required. Open the link in any modern desktop browser, or
 15. **Santorini Cliff Sprint** — Sun-drenched Aegean cliff terrace, blazing tarmac & white gravel
 16. **Patagonia Glacier** — Extreme Andean blizzard climb, ice crevasse bridge & plunging descent
 
+## 6 Open Battleground Arenas + Stadium & Drag Strip
+
+1. **Dustbowl Quarry** — Red-rock desert bowl with sandstone mesas, shipping barriers, oasis water pit, bouncy bumpers & roaming sand tornado
+2. **Neon Dockyard** — Midnight rain shipping terminal with container corridors, wet drift lanes, concrete columns & neon pinball bumpers
+3. **Glacier Crater** — Northern Lights ice rink ringed by snowdrifts, glacial icebergs, jump ramps & emerald aurora bumpers
+4. **Monsoon Ruins** — Flooded jungle temple courtyard with mossy pillars, deep mud traps, river crossings & totem bumpers
+5. **Caldera Bowl** — Volcanic crater amphitheater with obsidian rocks, rising ash, tar vents & molten magma bumpers
+6. **Timber Yard** — Golden autumn rallycross stadium with log-stack walls, sawmill silos, mud bogs & mega crest jumps
+7. **Super Rally Pitch** *(Rally Soccer)* — Floodlit emerald stadium turf with Red & Blue 3D goals, corner jump ramps & giant physics soccer ball
+8. **Thunder Mile Dragway** *(Drag Racing Contest)* — 4-lane VHT-prepped quarter-mile tarmac strip with 3D NHRA Christmas Tree tower, floodlights & 402m finish arch
+
 ---
 
 ## Controls
@@ -68,7 +90,7 @@ No download or account required. Open the link in any modern desktop browser, or
 | Action | 1-Player (Solo / Online) | 2P Local — Player 1 | 2P Local — Player 2 |
 | --- | --- | --- | --- |
 | **Drive / Steer** | `WASD` or `Arrow Keys` | `WASD` | `Arrow Keys` |
-| **Activate Power-Up** | `Space` | `Space` | `Enter` or `/` |
+| **Power-Up / Drag Shift** | `Space` | `Space` | `Enter` or `/` |
 | **Turbo Boost** | `Shift` or `F` | `Left Shift` or `F` | `Right Shift` or `.` |
 | **Handbrake Drift** | `C`, `Ctrl`, or `X` | `C` or `Left Ctrl` | `Right Ctrl` or `,` |
 

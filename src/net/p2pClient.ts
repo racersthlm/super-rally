@@ -1,4 +1,4 @@
-import { CarState } from '../types';
+import { CarState, OnlineMatchMode } from '../types';
 import { MqttWsClient } from './mqttWs';
 import {
   CarTelemetryPacket,
@@ -116,6 +116,7 @@ export class P2PMultiplayerClient {
     isPublic: true,
     inRace: false,
     raceId: 0,
+    gameMode: 'race',
   };
 
   private wasHost = false;
@@ -208,6 +209,7 @@ export class P2PMultiplayerClient {
       spectators: this.getSpectators().length,
       maxPlayers: MAX_ONLINE_PLAYERS,
       inRace: this.localSettings.inRace,
+      gameMode: this.localSettings.gameMode ?? 'race',
       updatedAt: Date.now(),
     };
     this.roomMqtt.publish(topic, JSON.stringify(ad), false);
@@ -258,6 +260,7 @@ export class P2PMultiplayerClient {
       isCreate?: boolean;
       isPublic?: boolean;
       stageIdx?: number;
+      gameMode?: OnlineMatchMode;
       preferredLivery?: number;
       spectator?: boolean;
     },
@@ -295,6 +298,7 @@ export class P2PMultiplayerClient {
       isPublic: options?.isPublic ?? true,
       inRace: false,
       raceId: 0,
+      gameMode: options?.gameMode ?? 'race',
     };
 
     this.callbacks.onLobbyChange();
@@ -448,6 +452,7 @@ export class P2PMultiplayerClient {
             msg.settings.inRace !== this.localSettings.inRace ||
             msg.settings.raceId !== this.localSettings.raceId ||
             msg.settings.isPublic !== this.localSettings.isPublic ||
+            (msg.settings.gameMode ?? 'race') !== (this.localSettings.gameMode ?? 'race') ||
             prevSlotsLen !== nextSlotsLen
           ) {
             this.localSettings = { ...msg.settings };

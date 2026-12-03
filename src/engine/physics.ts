@@ -798,13 +798,33 @@ function updateCarNodeAndProgress(
 }
 
 function queueHeliRescue(car: CarState, track: BakedTrack, fromCurrentSpot: boolean): void {
-  const nodes = track.nodes;
-  const safeIdx = (car.lastNodeIdx - 4 + nodes.length) % nodes.length;
-  const safeNode = nodes[safeIdx];
-  car.respawnToX = safeNode.x;
-  car.respawnToY = safeNode.y;
-  car.respawnAngle = Math.atan2(safeNode.ty, safeNode.tx);
-  car.respawnLayer = safeNode.bridge ? 1 : 0;
+  if (track.isArena) {
+    // Pick nearest obstacle-free flagSpot (or arena center) as safe helicopter drop zone!
+    const spots = track.flagSpots && track.flagSpots.length > 0
+      ? track.flagSpots
+      : [{ x: WORLD_WIDTH * 0.5, y: WORLD_HEIGHT * 0.5 }];
+    let best = spots[0];
+    let bestD = Infinity;
+    for (const s of spots) {
+      const d = Math.hypot(s.x - car.x, s.y - car.y);
+      if (d < bestD) {
+        bestD = d;
+        best = s;
+      }
+    }
+    car.respawnToX = best.x;
+    car.respawnToY = best.y;
+    car.respawnAngle = Math.atan2(WORLD_HEIGHT * 0.5 - best.y, WORLD_WIDTH * 0.5 - best.x);
+    car.respawnLayer = 0;
+  } else {
+    const nodes = track.nodes;
+    const safeIdx = (car.lastNodeIdx - 4 + nodes.length) % nodes.length;
+    const safeNode = nodes[safeIdx];
+    car.respawnToX = safeNode.x;
+    car.respawnToY = safeNode.y;
+    car.respawnAngle = Math.atan2(safeNode.ty, safeNode.tx);
+    car.respawnLayer = safeNode.bridge ? 1 : 0;
+  }
   if (fromCurrentSpot) {
     car.respawnFromX = car.x;
     car.respawnFromY = car.y;
@@ -815,6 +835,148 @@ function queueHeliRescue(car: CarState, track: BakedTrack, fromCurrentSpot: bool
         : Math.min(WORLD_WIDTH, car.respawnToX + 110);
     car.respawnFromY = Math.max(16, car.respawnToY - 75);
   }
+}
+
+/** Resolve crisp analytical collisions against Open CTF Arena Obstacles (boulders, pillars, containers/walls, bouncy pinball bumpers!) */
+function resolveArenaObstacles(
+  car: CarState,
+  track: BakedTrack,
+  particles: ParticleSystem,
+  events: PhysicsEvents,
+  debris: CarDebrisPiece[] | undefined,
+  speedScale: number,
+): boolean {
+  const obstacles = track.arenaObstacles;
+  if (!obstacles || obstacles.length === 0) return false;
+  const carRad = 6.2;
+
+  for (let i = 0; i < obstacles.length; i++) {
+    const obs = obstacles[i];
+    // High-flying cars (Jump Ramp / Mega Spring / Anti-Grav) can soar cleanly RIGHT OVER low barriers & bumpers!
+    if (car.z > obs.height + 1.2) continue;
+
+    let hit = false;
+    let nx = 0;
+    let ny = 0;
+    let pen = 0;
+
+    if (obs.kind === 'barrier') {
+      const hw = obs.halfW ?? obs.radius;
+      const hh = obs.halfH ?? 12;
+      const ang = obs.angle ?? 0;
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      const dx = car.x - obs.x;
+      const dy = car.y - obs.y;
+      // Transform car center into barrier local axes
+      const lx = dx * ca + dy * sa;
+      const ly = -dx * sa + dy * ca;
+      const cx = Math.max(-hw, Math.min(hw, lx));
+      const cy = Math.max(-hh, Math.min(hh, ly));
+      const rx = lx - cx;
+      const ry = ly - cy;
+      const d = Math.hypot(rx, ry);
+      if (d < carRad) {
+        hit = true;
+        let lnx = 0;
+        let lny = 0;
+        if (d > 1e-4) {
+          lnx = rx / d;
+          lny = ry / d;
+          pen = carRad - d;
+        } else {
+          // Center inside box — push out nearest face
+          const penX = hw - Math.abs(lx);
+          const penY = hh - Math.abs(ly);
+          if (penX < penY) {
+            lnx = lx >= 0 ? 1 : -1;
+            pen = penX + carRad;
+          } else {
+            lny = ly >= 0 ? 1 : -1;
+            pen = penY + carRad;
+          }
+        }
+        nx = lnx * ca - lny * sa;
+        ny = lnx * sa + lny * ca;
+      }
+    } else {
+      const dx = car.x - obs.x;
+      const dy = car.y - obs.y;
+      const d = Math.hypot(dx, dy);
+      const minDist = obs.radius + carRad;
+      if (d < minDist) {
+        hit = true;
+        if (d > 1e-4) {
+          nx = dx / d;
+          ny = dy / d;
+          pen = minDist - d;
+        } else {
+          nx = 1;
+          ny = 0;
+          pen = minDist;
+        }
+      }
+    }
+
+    if (!hit) continue;
+
+    // Push car cleanly outside obstacle
+    car.x += nx * (pen + 0.6);
+    car.y += ny * (pen + 0.6);
+
+    const vn = car.vx * nx + car.vy * ny;
+    const impact = Math.max(0, -vn);
+
+    if (obs.kind === 'bumper') {
+      // Pinball rubber bumper! Energetic rebound, golden sparks, zero car damage!
+      const bounceSpd = Math.max(125, impact * 1.35 + 88);
+      if (vn < 0) {
+        car.vx -= vn * nx;
+        car.vy -= vn * ny;
+      }
+      car.vx += nx * bounceSpd;
+      car.vy += ny * bounceSpd;
+      car.angularVel += (-Math.sin(car.angle) * nx + Math.cos(car.angle) * ny) * 2.2;
+      particles.emitSparks(car.x - nx * 4, car.y - ny * 4, nx, ny, 0, 14);
+      events.carBump.push({ impact: Math.max(48, impact + 22), involvesHuman: car.isHuman && !car.isRemoteHuman });
+      if (car.isHuman && !car.isRemoteHuman) {
+        events.screenShake = Math.max(events.screenShake, 3.2);
+      }
+      continue;
+    }
+
+    if (vn < 0) {
+      // High-speed head-on smash into solid boulder/pillar/container
+      const crashThreshold = 135 * Math.max(1.0, speedScale);
+      if (impact > crashThreshold && car.invulnTimer <= 0 && car.powerUps.starTimer <= 0) {
+        applyCarImpactDamage(car, -nx, -ny, impact, particles, events, debris, false);
+        triggerCrash(car, track, particles, events);
+        return true;
+      }
+
+      const preSpd = Math.hypot(car.vx, car.vy) || 1;
+      const hitRatio = Math.min(1, impact / preSpd);
+      const bounce = 0.36;
+      car.vx -= (1 + bounce) * vn * nx;
+      car.vy -= (1 + bounce) * vn * ny;
+      const tangentRetain = 0.96 - hitRatio * 0.2;
+      car.vx *= tangentRetain;
+      car.vy *= tangentRetain;
+
+      if (impact > 18) {
+        applyCarImpactDamage(car, -nx, -ny, impact * 0.85, particles, events, debris, false);
+        particles.emitSparks(car.x - nx * 4, car.y - ny * 4, nx, ny, 0, impact > 55 ? 11 : 5);
+        if (impact > 52) {
+          car.smokeTimer = Math.max(car.smokeTimer, 1.5);
+        }
+        events.wallHit.push({ carId: car.id, impact, isHuman: car.isHuman });
+        if (car.isHuman && !car.isRemoteHuman && impact > 42) {
+          events.screenShake = Math.max(events.screenShake, Math.min(4, impact / 25));
+        }
+      }
+    }
+  }
+  return false;
 }
 
 export function triggerRollover(
@@ -873,6 +1035,12 @@ export function stepCarPhysics(
   accelScale = 0.72,
   debris?: CarDebrisPiece[],
 ): void {
+  if (car.eliminated) {
+    car.vx = 0;
+    car.vy = 0;
+    car.boosting = false;
+    return;
+  }
   // Handle dramatic 3D barrel-rollover ("volt"):
   // If you volt ON the track, you flip 360/720, land back on your wheels, and keep driving—NO helicopter needed!
   // Only calls the Rescue Helicopter if you actually end up OUTSIDE the track!
@@ -1117,7 +1285,9 @@ export function stepCarPhysics(
   let isHovering = false;
   if (pu.antigravTimer > 0) {
     pu.antigravTimer = Math.max(0, pu.antigravTimer - dt);
-    const outsideTrack = rawSurface === SurfaceType.Wall || rawSurface === SurfaceType.OffTrack;
+    const outsideTrack = track.isArena
+      ? rawSurface === SurfaceType.Wall
+      : rawSurface === SurfaceType.Wall || rawSurface === SurfaceType.OffTrack;
     if (outsideTrack) {
       // Instantly lose anti-gravity outside the track and plummet straight down!
       pu.antigravTimer = 0;
@@ -1698,13 +1868,13 @@ export function stepCarPhysics(
   car.y = Math.max(8, Math.min(WORLD_HEIGHT - 8, car.y));
 
   // Wall / Barrier collision:
-  // If airborne HIGHER than the 3D guardrail (z > 3.2), you literally FLY OVER THE BARRIER off-track!
+  // If airborne HIGHER than the 3D guardrail (z > 3.2), you literally FLY OVER THE BARRIER off-track (on rally stages; arena perimeter walls always contain you!)
   const postSample = sampleTrackSurface(track, car.x, car.y, car.layer);
   let hitWall = postSample.surface === SurfaceType.Wall;
-  if (hitWall && car.z > 3.2) {
+  if (hitWall && car.z > 3.2 && !track.isArena) {
     car.airborneOffTrack = true;
     hitWall = false;
-  } else if (hitWall) {
+  } else if (hitWall && !track.isArena) {
     // Double-check bridge approach/exit seam grace (strict bridge parapets stay solid in the middle of the span!)
     const node = track.nodes[car.lastNodeIdx];
     const prevB = track.nodes[(car.lastNodeIdx - 8 + track.nodes.length) % track.nodes.length].bridge;
@@ -1793,6 +1963,12 @@ export function stepCarPhysics(
     }
   }
 
+  // Resolve solid & bouncy 3D Arena Obstacles (boulders, pillars, shipping containers, bumpers) in Capture the Flag!
+  if (track.isArena) {
+    const crashedOnObs = resolveArenaObstacles(car, track, particles, events, debris, speedScale);
+    if (crashedOnObs) return;
+  }
+
   // Drift intensity & visual feedback (2WD rear tire tracks & spray ONLY when rear wheels are grounded!)
   const absLat = Math.abs(lateralVel);
   const speed = Math.hypot(car.vx, car.vy);
@@ -1837,7 +2013,12 @@ export function stepCarPhysics(
   }
 
   stepSuspensionAndPanels(car, track, dt, raceTime, isAirborne, particles, events);
-  updateCarNodeAndProgress(car, track, raceTime, events, endlessLaps);
+  if (!track.isArena) {
+    updateCarNodeAndProgress(car, track, raceTime, events, endlessLaps);
+  } else {
+    car.layer = 0;
+    car.totalProgress = car.flagScore;
+  }
 }
 
 /** Resolve car-to-car arcade bumper physics: lively bounce, GTA fender-benders, Turbo Takedowns, sparks & smoke! */
@@ -1852,10 +2033,10 @@ export function resolveCarCollisions(
 
   for (let i = 0; i < cars.length; i++) {
     const a = cars[i];
-    if (a.crashTimer > 0 || a.respawnTimer > 0) continue;
+    if (a.eliminated || a.crashTimer > 0 || a.respawnTimer > 0) continue;
     for (let j = i + 1; j < cars.length; j++) {
       const b = cars[j];
-      if (b.crashTimer > 0 || b.respawnTimer > 0) continue;
+      if (b.eliminated || b.crashTimer > 0 || b.respawnTimer > 0) continue;
       if (a.layer !== b.layer) continue;
       if (Math.abs(a.z - b.z) > 7) continue;
 

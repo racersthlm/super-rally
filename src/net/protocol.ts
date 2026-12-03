@@ -1,4 +1,4 @@
-import { CarState, PowerUpKind, SurfaceType } from '../types';
+import { CarState, OnlineMatchMode, PowerUpKind, SurfaceType } from '../types';
 
 export const TELEMETRY_PACKET_BYTES = 52;
 
@@ -131,6 +131,8 @@ export interface LobbyRoomSettings {
   isPublic: boolean;
   inRace: boolean;
   raceId: number;
+  /** Online match mode: Rally Race, Capture the Flag, or any of the 8 Party/Arcade modes! */
+  gameMode?: OnlineMatchMode;
   /** Active race grid slots broadcast by Host so late-joining Drone Spectators can jump straight in! */
   activeSlots?: RaceSlotAssignment[];
 }
@@ -143,6 +145,7 @@ export interface PublicRoomAd {
   spectators?: number;
   maxPlayers: number;
   inRace: boolean;
+  gameMode?: OnlineMatchMode;
   updatedAt: number;
 }
 
@@ -177,7 +180,47 @@ export type NetControlMessage =
       raceId: number;
       stageIdx: number;
       aiFill: boolean;
+      gameMode?: OnlineMatchMode;
       slots: RaceSlotAssignment[];
+    }
+  | {
+      type: 'party_sync';
+      raceId: number;
+      timeRemaining: number;
+      suddenDeath: boolean;
+      matchOver: boolean;
+      winnerLabel: string;
+      winnerColor: string;
+      bombCarrierId: number;
+      bombTimer: number;
+      derbyRingRadius: number;
+      knockoutTimer: number;
+      kothX: number;
+      kothY: number;
+      kothOwnerId: number;
+      kothContested: boolean;
+      soccerScore: [number, number];
+      soccerBall?: { x: number; y: number; z: number; vx: number; vy: number; vz: number } | null;
+      cars: Array<{ eliminated: boolean; lives: number; modeScore: number; infected: boolean }>;
+    }
+  | {
+      type: 'drone_strike';
+      raceId: number;
+      strikeIdx: 0 | 1 | 2 | 3;
+      x: number;
+      y: number;
+    }
+  | {
+      type: 'ctf_flag_state';
+      raceId: number;
+      flagSeq: number;
+      x: number;
+      y: number;
+      scores: number[];
+      timeRemaining: number;
+      scorerSlot?: number;
+      suddenDeath?: boolean;
+      matchOver?: boolean;
     }
   | {
       type: 'car_bump';

@@ -114,6 +114,22 @@ export class RaceHUD {
   private lastBannerId = -1;
   private broadcastFeedEl: HTMLElement | null = null;
   private lastFeedSig = '';
+  private ctfBoardEl: HTMLElement | null = null;
+  private lastCtfBoardSig = '';
+  private dragPanelEl: HTMLElement | null = null;
+  private dragCards: Array<{
+    card: HTMLElement;
+    prompt: HTMLElement;
+    gear: HTMLElement;
+    rpmVal: HTMLElement;
+    speedVal: HTMLElement;
+    fill: HTMLElement;
+    needle: HTMLElement;
+    zone: HTMLElement;
+    rating: HTMLElement;
+  }> = [];
+  private dragProgBarEl: HTMLElement | null = null;
+  private dragTreeEl: HTMLElement | null = null;
 
   private telemetry: TelemetryRefs[] = [];
   private cachedTrackId = '';
@@ -201,6 +217,7 @@ export class RaceHUD {
                 <span class="hud-wrench-pill" id="hud-wrench"></span>
               </div>
             </div>
+            <div class="ctf-score-strip hidden" id="hud-ctf-board"></div>
           </div>
 
           <div class="hud-actions">
@@ -231,6 +248,41 @@ export class RaceHUD {
         </div>
 
         <div class="broadcast-feed" id="hud-broadcast-feed"></div>
+
+        <div class="drag-hud-wrap hidden" id="hud-drag-panel">
+          <div class="drag-tree-bar hidden" id="hud-drag-tree"></div>
+          <div class="drag-progress-strip" id="hud-drag-prog"></div>
+          <div class="drag-tach-row">
+            ${Array.from({ length: count }, (_, idx) => {
+              const pLabel = count === 2 ? `P${idx + 1} · ` : '';
+              const keyLbl = idx === 0 ? 'SPACE' : 'ENTER';
+              return `
+                <div class="drag-tach-card" id="drag-tach-${idx}">
+                  <div class="drag-tach-header">
+                    <span class="drag-prompt" id="drag-prompt-${idx}">${pLabel}HOLD [W] IN GREEN ZONE</span>
+                    <span class="drag-rating hidden" id="drag-rating-${idx}"></span>
+                  </div>
+                  <div class="drag-tach-body">
+                    <div class="drag-gear-box" id="drag-gear-${idx}">N</div>
+                    <div class="drag-meter-col">
+                      <div class="drag-meter-track">
+                        <div class="drag-sweet-zone" id="drag-zone-${idx}"></div>
+                        <div class="drag-redline-zone"></div>
+                        <div class="drag-rpm-fill" id="drag-fill-${idx}"></div>
+                        <div class="drag-rpm-needle" id="drag-needle-${idx}"></div>
+                      </div>
+                      <div class="drag-meter-meta">
+                        <span class="drag-rpm-val" id="drag-rpm-${idx}">1,100 RPM</span>
+                        <span class="drag-key-hint">SHIFT: <kbd>${keyLbl}</kbd></span>
+                        <span class="drag-spd-val" id="drag-spd-${idx}">0 km/h</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
 
         <div class="hud-bottom-row">
           <div class="minimap-card" id="hud-minimap-card">
@@ -295,6 +347,26 @@ export class RaceHUD {
     this.broadcastFeedEl = container.querySelector('#hud-broadcast-feed');
     this.lastBannerId = -1;
     this.lastFeedSig = '';
+    this.ctfBoardEl = container.querySelector('#hud-ctf-board');
+    this.lastCtfBoardSig = '';
+    this.dragPanelEl = container.querySelector('#hud-drag-panel');
+    this.dragProgBarEl = container.querySelector('#hud-drag-prog');
+    this.dragTreeEl = container.querySelector('#hud-drag-tree');
+    this.dragCards = [];
+    for (let i = 0; i < count; i++) {
+      const card = container.querySelector(`#drag-tach-${i}`) as HTMLElement | null;
+      const prompt = container.querySelector(`#drag-prompt-${i}`) as HTMLElement | null;
+      const gear = container.querySelector(`#drag-gear-${i}`) as HTMLElement | null;
+      const rpmVal = container.querySelector(`#drag-rpm-${i}`) as HTMLElement | null;
+      const speedVal = container.querySelector(`#drag-spd-${i}`) as HTMLElement | null;
+      const fill = container.querySelector(`#drag-fill-${i}`) as HTMLElement | null;
+      const needle = container.querySelector(`#drag-needle-${i}`) as HTMLElement | null;
+      const zone = container.querySelector(`#drag-zone-${i}`) as HTMLElement | null;
+      const rating = container.querySelector(`#drag-rating-${i}`) as HTMLElement | null;
+      if (card && prompt && gear && rpmVal && speedVal && fill && needle && zone && rating) {
+        this.dragCards.push({ card, prompt, gear, rpmVal, speedVal, fill, needle, zone, rating });
+      }
+    }
 
     this.telemetry = [];
     for (let i = 0; i < count; i++) {
@@ -349,6 +421,10 @@ export class RaceHUD {
     container.querySelector('#hud-menu')?.addEventListener('click', callbacks.onMenu);
   }
 
+  isMounted(): boolean {
+    return this.root !== null;
+  }
+
   unmount(): void {
     this.root = null;
     this.telemetry = [];
@@ -369,6 +445,10 @@ export class RaceHUD {
     this.sportsBannerHeadlineEl = null;
     this.sportsBannerSublineEl = null;
     this.broadcastFeedEl = null;
+    this.dragPanelEl = null;
+    this.dragCards = [];
+    this.dragProgBarEl = null;
+    this.dragTreeEl = null;
     this.lastBannerId = -1;
     this.lastFeedSig = '';
   }
@@ -436,6 +516,51 @@ export class RaceHUD {
     const scaleX = (w - pad * 2) / WORLD_WIDTH;
     const scaleY = (h - pad * 2) / WORLD_HEIGHT;
 
+    if (state.track.isArena) {
+      // Crisp Retina CTF Arena Mini-Map: draw scaled groundCanvas + obstacle outlines!
+      ctx.save();
+      ctx.beginPath();
+      ctx.roundRect(pad, pad, w - pad * 2, h - pad * 2, 16);
+      ctx.clip();
+      ctx.globalAlpha = 0.88;
+      ctx.drawImage(state.track.groundCanvas, pad, pad, w - pad * 2, h - pad * 2);
+      ctx.globalAlpha = 1;
+      ctx.restore();
+
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(pad, pad, w - pad * 2, h - pad * 2, 16);
+      ctx.stroke();
+
+      if (state.track.arenaObstacles) {
+        for (const obs of state.track.arenaObstacles) {
+          const ox = pad + obs.x * scaleX;
+          const oy = pad + obs.y * scaleY;
+          ctx.fillStyle = obs.kind === 'bumper' ? '#facc15' : 'rgba(226, 232, 240, 0.88)';
+          ctx.strokeStyle = 'rgba(15, 23, 42, 0.9)';
+          ctx.lineWidth = 1.5;
+          if (obs.kind === 'barrier') {
+            const hw = (obs.halfW ?? obs.radius) * scaleX;
+            const hh = (obs.halfH ?? 12) * scaleY;
+            ctx.save();
+            ctx.translate(ox, oy);
+            ctx.rotate(obs.angle ?? 0);
+            ctx.fillRect(-hw, -hh, hw * 2, hh * 2);
+            ctx.strokeRect(-hw, -hh, hw * 2, hh * 2);
+            ctx.restore();
+          } else {
+            ctx.beginPath();
+            ctx.arc(ox, oy, Math.max(3, obs.radius * scaleX), 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          }
+        }
+      }
+      this.trackStaticCanvas = c;
+      return;
+    }
+
     const nodes = state.track.nodes;
     const n = nodes.length;
 
@@ -502,10 +627,67 @@ export class RaceHUD {
       ctx.fill();
     }
 
+    // Active Capture the Flag beacon pulse on Mini-Map!
+    if (state.ctfFlag && state.ctfFlag.active) {
+      const fx = pad + state.ctfFlag.x * scaleX;
+      const fy = pad + state.ctfFlag.y * scaleY;
+      const pulseR = 8 + Math.sin(state.time * 8.5) * 3.5;
+      ctx.strokeStyle = '#facc15';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(fx, fy, pulseR, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = '#ff3b30';
+      ctx.beginPath();
+      ctx.arc(fx, fy, 4.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+    }
+
+    // Active Party Mode overlays on Mini-Map (Derby Ring, KOTH Dome, Soccer Ball, Bomb Tag!)
+    const ps = state.partyState;
+    if (ps) {
+      if (ps.kind === 'derby') {
+        ctx.strokeStyle = 'rgba(255, 87, 34, 0.9)';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.ellipse(pad + WORLD_WIDTH * 0.5 * scaleX, pad + WORLD_HEIGHT * 0.5 * scaleY, ps.derbyRingRadius * scaleX, ps.derbyRingRadius * scaleY, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (ps.kind === 'koth') {
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.25)';
+        ctx.strokeStyle = ps.kothContested ? '#facc15' : '#38bdf8';
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.ellipse(pad + ps.kothX * scaleX, pad + ps.kothY * scaleY, ps.kothRadius * scaleX, ps.kothRadius * scaleY, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      } else if (ps.kind === 'soccer' && ps.soccerBall) {
+        ctx.fillStyle = '#ffffff';
+        ctx.strokeStyle = '#111827';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(pad + ps.soccerBall.x * scaleX, pad + ps.soccerBall.y * scaleY, 5.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      } else if (ps.kind === 'bomb_tag' && ps.bombCarrierId >= 0) {
+        const bc = state.cars[ps.bombCarrierId];
+        if (bc && !bc.eliminated) {
+          ctx.strokeStyle = '#ff3b30';
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.arc(pad + bc.x * scaleX, pad + bc.y * scaleY, 10 + Math.sin(state.time * 14) * 2.5, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      }
+    }
+
     // Draw AI dots first, then human dots on top with bright rings
     for (const pass of [false, true]) {
       for (const car of state.cars) {
-        if (car.isHuman !== pass) continue;
+        if (car.eliminated || car.isHuman !== pass) continue;
         const cx = pad + car.x * scaleX;
         const cy = pad + car.y * scaleY;
         const r = car.isHuman ? 6.5 : 4.5;
@@ -531,6 +713,120 @@ export class RaceHUD {
     if (!showPace || !p1) {
       this.pacePill.classList.add('hidden');
       return;
+    }
+
+    // Temporary Wipeout Action Drone banner across ALL games while Rescue Helicopter recovers your car!
+    if (p1.crashTimer > 0 || p1.respawnTimer > 0.34) {
+      this.pacePill.className = 'pace-note-pill sev-ctf';
+      this.paceIcon.textContent = '🛸';
+      this.paceText.textContent = 'ACTION DRONE · RESCUE INCOMING';
+      return;
+    }
+
+    // In Capture the Flag mode, show a crisp live Flag Compass directional pill!
+    if (state.ctfFlag && state.ctfFlag.active) {
+      const dx = state.ctfFlag.x - p1.x;
+      const dy = state.ctfFlag.y - p1.y;
+      const dist = Math.hypot(dx, dy);
+      const targetAng = Math.atan2(dy, dx);
+      let rel = targetAng - p1.angle;
+      while (rel > Math.PI) rel -= Math.PI * 2;
+      while (rel < -Math.PI) rel += Math.PI * 2;
+      const arrows = ['↑', '↗', '→', '↘', '↓', '↙', '←', '↖'];
+      const octant = ((Math.round(rel / (Math.PI / 4)) % 8) + 8) % 8;
+      const meters = Math.max(1, Math.round(dist * 0.42));
+      this.pacePill.className = `pace-note-pill ${dist < 110 ? 'sev-jump' : 'sev-ctf'}`;
+      this.paceIcon.textContent = arrows[octant];
+      this.paceText.textContent =
+        state.ctfFlag.suddenDeath ? `SUDDEN DEATH FLAG · ${meters}m` : `FLAG · ${meters}m`;
+      return;
+    }
+
+    // Party Mode Dynamic Compass / Drift Combo Pill!
+    const ps = state.partyState;
+    if (ps) {
+      const arrows = ['↑', '↗', '→', '↘', '↓', '↙', '←', '↖'];
+      const dirTo = (tx: number, ty: number) => {
+        const dx = tx - p1.x;
+        const dy = ty - p1.y;
+        const dist = Math.hypot(dx, dy);
+        let rel = Math.atan2(dy, dx) - p1.angle;
+        while (rel > Math.PI) rel -= Math.PI * 2;
+        while (rel < -Math.PI) rel += Math.PI * 2;
+        const oct = ((Math.round(rel / (Math.PI / 4)) % 8) + 8) % 8;
+        return { arrow: arrows[oct], meters: Math.max(1, Math.round(dist * 0.42)), dist };
+      };
+
+      if (ps.kind === 'drift_king') {
+        if (p1.driftBank > 15) {
+          this.pacePill.className = 'pace-note-pill sev-ctf';
+          this.paceIcon.textContent = '🔥';
+          this.paceText.textContent = `${p1.driftCombo.toFixed(1)}x COMBO · +${Math.round(p1.driftBank * p1.driftCombo).toLocaleString()}`;
+          return;
+        }
+      } else if (ps.kind === 'koth') {
+        const info = dirTo(ps.kothX, ps.kothY);
+        this.pacePill.className = `pace-note-pill ${info.dist <= ps.kothRadius ? 'sev-jump' : 'sev-ctf'}`;
+        this.paceIcon.textContent = info.dist <= ps.kothRadius ? '👑' : info.arrow;
+        this.paceText.textContent =
+          info.dist <= ps.kothRadius
+            ? ps.kothContested
+              ? 'CONTESTED — RAM THEM OUT!'
+              : 'HOLDING THE HILL! +10/s'
+            : `HILL ZONE · ${info.meters}m`;
+        return;
+      } else if (ps.kind === 'soccer' && ps.soccerBall) {
+        const info = dirTo(ps.soccerBall.x, ps.soccerBall.y);
+        this.pacePill.className = 'pace-note-pill sev-ctf';
+        this.paceIcon.textContent = info.arrow;
+        this.paceText.textContent = `⚽ BALL · ${info.meters}m`;
+        return;
+      } else if (ps.kind === 'bomb_tag') {
+        if (p1.eliminated) {
+          this.pacePill.className = 'pace-note-pill sev-danger';
+          this.paceIcon.textContent = '💥';
+          this.paceText.textContent = 'ELIMINATED · WATCHING SURVIVORS';
+          return;
+        }
+        const iHaveBomb = ps.bombCarrierId === p1.id;
+        this.pacePill.className = `pace-note-pill ${iHaveBomb ? 'sev-danger' : 'sev-ctf'}`;
+        this.paceIcon.textContent = '💣';
+        this.paceText.textContent = iHaveBomb
+          ? `YOU HAVE THE BOMB! RAM A RIVAL! (${ps.bombTimer.toFixed(1)}s)`
+          : `AVOID BOMB CARRIER · ${ps.bombTimer.toFixed(1)}s`;
+        return;
+      } else if (ps.kind === 'derby') {
+        const distC = Math.hypot(p1.x - WORLD_WIDTH * 0.5, p1.y - WORLD_HEIGHT * 0.5);
+        if (p1.eliminated) {
+          this.pacePill.className = 'pace-note-pill sev-danger';
+          this.paceIcon.textContent = '💥';
+          this.paceText.textContent = 'WRECKED OUT · WATCHING FINALE';
+          return;
+        }
+        if (distC > ps.derbyRingRadius * 0.88) {
+          const info = dirTo(WORLD_WIDTH * 0.5, WORLD_HEIGHT * 0.5);
+          this.pacePill.className = 'pace-note-pill sev-danger';
+          this.paceIcon.textContent = info.arrow;
+          this.paceText.textContent = '⚠️ STORM RING! GET TO CENTER!';
+          return;
+        }
+      } else if (ps.kind === 'infection') {
+        this.pacePill.className = `pace-note-pill ${p1.infected ? 'sev-jump' : 'sev-ctf'}`;
+        this.paceIcon.textContent = p1.infected ? '🦠' : '🛡️';
+        this.paceText.textContent = p1.infected
+          ? 'YOU ARE INFECTED — RAM SURVIVORS!'
+          : `SURVIVOR — EVADE THE INFECTED!`;
+        return;
+      } else if (ps.kind === 'knockout') {
+        const alive = state.cars.filter((c) => !c.eliminated).sort((a, b) => a.totalProgress - b.totalProgress);
+        const inDanger = !p1.eliminated && alive.length > 1 && alive[0]?.id === p1.id;
+        if (inDanger) {
+          this.pacePill.className = 'pace-note-pill sev-danger';
+          this.paceIcon.textContent = '⚡';
+          this.paceText.textContent = `LAST PLACE! KO IN ${ps.knockoutTimer.toFixed(1)}s!`;
+          return;
+        }
+      }
     }
 
     const nodes = state.track.nodes;
@@ -602,22 +898,77 @@ export class RaceHUD {
       this.splitDivider.style.display = split2P ? 'block' : 'none';
     }
 
+    const isCtf = Boolean(state.ctfFlag);
+    const ps = state.partyState;
+    const isParty = Boolean(ps);
+
     // 1. Live race ranking & timing cluster
     if (!isTimeTrial && this.posCard && this.posNum && this.posTotal) {
       const sorted = [...state.cars].sort((a, b) => {
+        if (isCtf) {
+          if (b.flagScore !== a.flagScore) return b.flagScore - a.flagScore;
+          return a.id - b.id;
+        }
+        if (ps) {
+          if (a.eliminated !== b.eliminated) return a.eliminated ? 1 : -1;
+          if (ps.kind === 'derby' && b.lives !== a.lives) return b.lives - a.lives;
+          if (ps.kind === 'koth' || ps.kind === 'drift_king' || ps.kind === 'infection') {
+            return b.modeScore - a.modeScore || a.id - b.id;
+          }
+          if (ps.kind === 'soccer') {
+            return ps.soccerScore[b.team] - ps.soccerScore[a.team];
+          }
+        }
         if (a.finished && b.finished) return a.finishOrder - b.finishOrder;
         if (a.finished) return -1;
         if (b.finished) return 1;
         return b.totalProgress - a.totalProgress;
       });
-      const rank = sorted.findIndex((c) => c.id === p1.id) + 1;
-      this.posNum.textContent = String(rank);
-      this.posTotal.textContent = `/${state.cars.length}`;
-      this.posCard.className = `hud-pos-card p${Math.min(4, Math.max(1, rank))}`;
+      if (ps?.kind === 'drag_race' && ps.dragSoloGhost) {
+        this.posNum.textContent = '👻';
+        this.posTotal.textContent = 'PB';
+        this.posCard.className = 'hud-pos-card p1';
+      } else {
+        const rank = sorted.findIndex((c) => c.id === p1.id) + 1;
+        this.posNum.textContent = String(rank);
+        this.posTotal.textContent = `/${state.cars.length}`;
+        this.posCard.className = `hud-pos-card p${Math.min(4, Math.max(1, rank))}`;
+      }
     }
 
     if (this.lapEl) {
-      if (isTimeTrial) {
+      if (isCtf && state.ctfFlag) {
+        this.lapEl.textContent = state.ctfFlag.suddenDeath
+          ? '⚡ SUDDEN DEATH'
+          : `🚩 ${p1.flagScore} / ${state.ctfFlag.targetScore}`;
+      } else if (ps) {
+        if (ps.kind === 'bomb_tag') {
+          this.lapEl.textContent = `💣 BOMB ${ps.bombTimer.toFixed(1)}s`;
+        } else if (ps.kind === 'derby') {
+          this.lapEl.textContent = `💥 ${'❤️'.repeat(Math.max(0, p1.lives)) || 'OUT'}`;
+        } else if (ps.kind === 'knockout') {
+          const aliveCount = state.cars.filter((c) => !c.eliminated).length;
+          this.lapEl.textContent = `⚡ KO · ${aliveCount} LEFT`;
+        } else if (ps.kind === 'koth') {
+          this.lapEl.textContent = `👑 ${Math.floor(p1.modeScore)} / ${ps.kothTargetScore}`;
+        } else if (ps.kind === 'drift_king') {
+          this.lapEl.textContent = `🔥 ${p1.modeScore.toLocaleString()} PTS`;
+        } else if (ps.kind === 'infection') {
+          const survCount = state.cars.filter((c) => !c.infected).length;
+          this.lapEl.textContent = p1.infected ? `🦠 INFECTED (${survCount} LEFT)` : `🛡️ SURVIVOR (${survCount} LEFT)`;
+        } else if (ps.kind === 'soccer') {
+          this.lapEl.textContent = `⚽ RED ${ps.soccerScore[0]} — ${ps.soccerScore[1]} BLUE`;
+        } else if (ps.kind === 'drag_race') {
+          const dc = ps.dragCars?.[p1.id];
+          if (ps.dragSoloGhost) {
+            this.lapEl.textContent = ps.dragStaging ? '👻 SOLO GHOST · STAGE' : `👻 SOLO GHOST · GEAR ${dc?.gear ?? 1}/6`;
+          } else {
+            this.lapEl.textContent = ps.dragStaging ? '🚦 STAGE · REV IN GREEN' : `🚦 GEAR ${dc?.gear ?? 1} / 6`;
+          }
+        } else {
+          this.lapEl.textContent = `Lap ${p1.lap}`;
+        }
+      } else if (isTimeTrial) {
         this.lapEl.textContent = `Time Trial · Lap ${p1.lap}`;
       } else {
         this.lapEl.textContent = `Lap ${Math.min(p1.lap, TOTAL_LAPS)}/${TOTAL_LAPS}`;
@@ -625,8 +976,82 @@ export class RaceHUD {
     }
 
     if (this.timerEl) {
-      const t = isTimeTrial ? Math.max(0, state.raceTime - p1.lapStartTime) : state.raceTime;
-      this.timerEl.textContent = formatClock(t);
+      if (isCtf && state.ctfFlag) {
+        this.timerEl.textContent = state.ctfFlag.suddenDeath
+          ? 'NEXT FLAG!'
+          : formatClock(state.ctfFlag.timeRemaining);
+        this.timerEl.style.color =
+          state.ctfFlag.suddenDeath || state.ctfFlag.timeRemaining < 20 ? '#ff5252' : '';
+      } else if (ps) {
+        if (ps.kind === 'bomb_tag') {
+          this.timerEl.textContent = `${ps.bombTimer.toFixed(1)}s`;
+          this.timerEl.style.color = ps.bombTimer < 5 ? '#ff5252' : '#facc15';
+        } else if (ps.kind === 'knockout') {
+          this.timerEl.textContent = `${ps.knockoutTimer.toFixed(1)}s`;
+          this.timerEl.style.color = ps.knockoutTimer < 6 ? '#ff5252' : '#facc15';
+        } else if (ps.kind === 'drag_race') {
+          this.timerEl.textContent = ps.dragStaging ? 'STAGE' : `${state.raceTime.toFixed(2)}s`;
+          this.timerEl.style.color = ps.dragStaging ? '#facc15' : '#2ee59d';
+        } else {
+          this.timerEl.textContent = ps.suddenDeath ? 'GOLDEN GOAL!' : formatClock(ps.timeRemaining);
+          this.timerEl.style.color = ps.suddenDeath || ps.timeRemaining < 20 ? '#ff5252' : '';
+        }
+      } else {
+        const t = isTimeTrial ? Math.max(0, state.raceTime - p1.lapStartTime) : state.raceTime;
+        this.timerEl.textContent = formatClock(t);
+        this.timerEl.style.color = '';
+      }
+    }
+
+    // Live 4-driver Scoreboard Strip (CTF + ALL Party Modes!)
+    if (this.ctfBoardEl) {
+      if (isCtf && state.ctfFlag) {
+        const ranked = [...state.cars].sort((a, b) => b.flagScore - a.flagScore || a.id - b.id);
+        const topScore = ranked[0]?.flagScore ?? 0;
+        const sig = ranked.map((c) => `${c.id}:${c.flagScore}`).join('|') + `:${topScore}`;
+        if (sig !== this.lastCtfBoardSig) {
+          this.lastCtfBoardSig = sig;
+          this.ctfBoardEl.className = 'ctf-score-strip';
+          this.ctfBoardEl.innerHTML = ranked
+            .map((c) => {
+              const isLead = c.flagScore === topScore && topScore > 0;
+              const shortTag = c.isHuman ? (c.playerSlot === 0 ? 'P1' : c.playerSlot === 1 ? 'P2' : c.name.slice(0, 6)) : c.name.slice(0, 6);
+              return `<span class="ctf-score-chip${isLead ? ' leading' : ''}"><span class="ctf-dot" style="background:${c.primaryColor}"></span><span class="ctf-name">${shortTag}</span><strong class="ctf-val">${c.flagScore}</strong></span>`;
+            })
+            .join('');
+        }
+      } else if (ps && ps.kind !== 'drone_hunt') {
+        const chipVal = (c: (typeof state.cars)[number]): string => {
+          if (ps.kind === 'bomb_tag') return c.eliminated ? '💀' : c.id === ps.bombCarrierId ? '💣' : 'OK';
+          if (ps.kind === 'derby') return c.eliminated ? '💀' : `❤️${c.lives}`;
+          if (ps.kind === 'knockout') return c.eliminated ? '💀' : `L${c.lap}`;
+          if (ps.kind === 'koth') return `${Math.floor(c.modeScore)}`;
+          if (ps.kind === 'drift_king') return `${Math.floor(c.modeScore / 100) / 10}k`;
+          if (ps.kind === 'infection') return c.infected ? '🦠' : '🛡️';
+          if (ps.kind === 'soccer') return c.team === 0 ? 'RED' : 'BLU';
+          return '';
+        };
+        const sig = `${ps.kind}:` + state.cars.map((c) => `${c.id}:${chipVal(c)}`).join('|');
+        if (sig !== this.lastCtfBoardSig) {
+          this.lastCtfBoardSig = sig;
+          this.ctfBoardEl.className = 'ctf-score-strip';
+          this.ctfBoardEl.innerHTML = state.cars
+            .map((c) => {
+              const shortTag = c.isHuman ? (c.playerSlot === 0 ? 'P1' : c.playerSlot === 1 ? 'P2' : c.name.slice(0, 5)) : c.name.slice(0, 5);
+              const val = chipVal(c);
+              const hl =
+                (ps.kind === 'bomb_tag' && c.id === ps.bombCarrierId) ||
+                (ps.kind === 'infection' && c.infected) ||
+                (ps.kind === 'koth' && c.id === ps.kothOwnerId);
+              return `<span class="ctf-score-chip${hl ? ' leading' : ''}" style="${c.eliminated ? 'opacity:0.4;' : ''}"><span class="ctf-dot" style="background:${c.primaryColor}"></span><span class="ctf-name">${shortTag}</span><strong class="ctf-val">${val}</strong></span>`;
+            })
+            .join('');
+        }
+      } else if (this.lastCtfBoardSig !== 'off') {
+        this.lastCtfBoardSig = 'off';
+        this.ctfBoardEl.className = 'ctf-score-strip hidden';
+        this.ctfBoardEl.innerHTML = '';
+      }
     }
 
     if (this.stageLabelEl) {
@@ -636,6 +1061,8 @@ export class RaceHUD {
     if (this.wrenchEl) {
       if (isTimeTrial) {
         this.wrenchEl.textContent = state.savedBestLap ? `Best ${formatClock(state.savedBestLap)}` : 'No Record';
+      } else if (ps?.kind === 'drag_race') {
+        this.wrenchEl.textContent = state.savedBestLap ? `· PB ${state.savedBestLap.toFixed(2)}s` : '· Set PB!';
       } else {
         this.wrenchEl.textContent = `· ${p1.wrenches}W`;
       }
@@ -701,7 +1128,7 @@ export class RaceHUD {
 
     this.updatePaceNote(
       state,
-      cameraMode === 'chase3d' && !banner && (!state.lapToast || state.lapToast.timer <= 0),
+      (isCtf || isParty || cameraMode === 'chase3d') && !banner && (!state.lapToast || state.lapToast.timer <= 0),
     );
 
     if (this.lapToastPill) {
@@ -782,6 +1209,123 @@ export class RaceHUD {
         this.activeEffectPill.className = 'active-effect-pill';
       } else {
         this.activeEffectPill.className = 'active-effect-pill hidden';
+      }
+    }
+
+    // 3c. Dedicated Drag Racing Contest Tachometer + NHRA Christmas Tree + 1/4-Mile Strip Progress!
+    const isDrag = Boolean(ps && ps.kind === 'drag_race' && ps.dragCars);
+    if (this.dragPanelEl) {
+      if (isDrag && ps?.dragCars) {
+        this.dragPanelEl.classList.remove('hidden');
+        if (this.powerupCardEl?.parentElement) {
+          this.powerupCardEl.parentElement.style.display = 'none';
+        }
+
+        // Christmas Tree countdown lights during staging!
+        if (this.dragTreeEl) {
+          if (state.countdownValue !== null && state.countdownValue > 0) {
+            this.dragTreeEl.classList.remove('hidden');
+            const v = state.countdownValue;
+            this.dragTreeEl.innerHTML = `
+              <span class="tree-lamp amber ${v <= 3 ? 'on' : ''}"></span>
+              <span class="tree-lamp amber ${v <= 2 ? 'on' : ''}"></span>
+              <span class="tree-lamp amber ${v <= 1 ? 'on' : ''}"></span>
+              <span class="tree-lamp green"></span>
+              <span class="tree-label">STAGING · HOLD RPM IN GREEN!</span>
+            `;
+          } else if (state.raceTime < 0.85 && !ps.dragStaging) {
+            this.dragTreeEl.classList.remove('hidden');
+            this.dragTreeEl.innerHTML = `
+              <span class="tree-lamp amber on"></span>
+              <span class="tree-lamp amber on"></span>
+              <span class="tree-lamp amber on"></span>
+              <span class="tree-lamp green on"></span>
+              <span class="tree-label go">GO!!</span>
+            `;
+          } else {
+            this.dragTreeEl.classList.add('hidden');
+          }
+        }
+
+        // 1/4-Mile Strip Progress Bar (all cars + cyan Ghost dot in Solo Ghost mode!)
+        if (this.dragProgBarEl) {
+          const dots = state.cars
+            .map((c) => {
+              const pct = Math.max(0, Math.min(100, c.totalProgress * 100));
+              return `<span class="drag-prog-car" style="left:${pct.toFixed(1)}%; background:${c.primaryColor};" title="${c.name}"></span>`;
+            })
+            .join('');
+          let ghostDot = '';
+          if (state.ghostPose) {
+            const stripLen = Math.max(100, ps.dragFinishX - ps.dragStartX);
+            const gPct = Math.max(0, Math.min(100, ((state.ghostPose.x - ps.dragStartX) / stripLen) * 100));
+            ghostDot = `<span class="drag-prog-car ghost" style="left:${gPct.toFixed(1)}%;" title="Saved Personal Best Ghost"></span>`;
+          }
+          this.dragProgBarEl.innerHTML = `<span class="drag-prog-lbl">START</span><div class="drag-prog-track">${ghostDot}${dots}</div><span class="drag-prog-lbl">402m 🏁</span>`;
+        }
+
+        // Live Tachometer Card(s) for P1 (& P2 in 2P Split-Screen!)
+        for (let i = 0; i < this.dragCards.length; i++) {
+          const ui = this.dragCards[i];
+          const car = this.dragCards.length === 1 ? p1 : state.cars[i];
+          const dc = car ? ps.dragCars[car.id] : undefined;
+          if (!car || !dc) continue;
+
+          const pPrefix = this.dragCards.length === 2 ? `P${i + 1} · ` : '';
+          const gasKey = this.dragCards.length === 2 ? (i === 0 ? 'W' : '↑') : 'W / ↑';
+          const keyLbl = i === 0 ? 'SPACE' : 'ENTER';
+          const rpmPct = Math.max(0, Math.min(100, (dc.rpm / dc.maxRpm) * 100));
+          const zoneMin = ps.dragStaging ? dc.launchMinRpm : dc.shiftMinRpm;
+          const zoneMax = ps.dragStaging ? dc.launchMaxRpm : dc.shiftMaxRpm;
+          const zLeft = (zoneMin / dc.maxRpm) * 100;
+          const zWidth = ((zoneMax - zoneMin) / dc.maxRpm) * 100;
+          const inZone = dc.rpm >= zoneMin && dc.rpm <= zoneMax && (ps.dragStaging || dc.gear < 6);
+          const atRed = dc.rpm >= dc.maxRpm - 180;
+
+          ui.gear.textContent = dc.gear === 0 ? 'N' : String(dc.gear);
+          ui.gear.className = `drag-gear-box${inZone ? ' in-zone' : atRed ? ' redline' : ''}`;
+          ui.rpmVal.textContent = `${Math.round(dc.rpm).toLocaleString()} RPM`;
+          ui.speedVal.textContent = `${Math.round(Math.hypot(car.vx, car.vy) * 1.95)} km/h`;
+          ui.zone.style.left = `${zLeft.toFixed(1)}%`;
+          ui.zone.style.width = `${zWidth.toFixed(1)}%`;
+          ui.zone.style.display = !ps.dragStaging && dc.gear >= 6 ? 'none' : 'block';
+          ui.fill.style.width = `${rpmPct.toFixed(1)}%`;
+          ui.fill.className = `drag-rpm-fill${inZone ? ' sweet' : atRed ? ' redline' : ''}`;
+          ui.needle.style.left = `${rpmPct.toFixed(1)}%`;
+          ui.card.classList.toggle('in-sweet', inZone);
+          ui.card.classList.toggle('at-redline', atRed && !ps.dragStaging && dc.gear < 6);
+
+          if (car.finished && dc.etTime !== null) {
+            ui.prompt.textContent = `${pPrefix}🏁 FINISHED · ${dc.etTime.toFixed(2)}s (${dc.trapSpeedKmh} km/h)`;
+          } else if (ps.dragStaging) {
+            ui.prompt.textContent = inZone
+              ? `${pPrefix}✅ PERFECT LAUNCH ZONE — HOLD IT!`
+              : dc.rpm > zoneMax
+                ? `${pPrefix}⚠️ TOO HIGH — EASE OFF [${gasKey}]!`
+                : `${pPrefix}HOLD [${gasKey}] INTO GREEN LAUNCH ZONE`;
+          } else if (dc.gear >= 6) {
+            ui.prompt.textContent = `${pPrefix}🔥 TOP GEAR (6) — FULL THROTTLE TO 402m!`;
+          } else if (inZone) {
+            ui.prompt.textContent = `${pPrefix}⚡ SHIFT NOW! PRESS [${keyLbl}]!`;
+          } else if (atRed) {
+            ui.prompt.textContent = `${pPrefix}🔴 REDLINE! PRESS [${keyLbl}] NOW!`;
+          } else {
+            ui.prompt.textContent = `${pPrefix}REV UP — SHIFT IN GREEN WITH [${keyLbl}]`;
+          }
+
+          if (dc.lastShiftTimer > 0 && dc.lastShiftText) {
+            ui.rating.textContent = dc.lastShiftText;
+            ui.rating.style.color = dc.lastShiftColor;
+            ui.rating.className = 'drag-rating';
+          } else {
+            ui.rating.className = 'drag-rating hidden';
+          }
+        }
+      } else {
+        this.dragPanelEl.classList.add('hidden');
+        if (this.powerupCardEl?.parentElement) {
+          this.powerupCardEl.parentElement.style.display = '';
+        }
       }
     }
 
