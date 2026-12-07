@@ -848,7 +848,7 @@ function resolveArenaObstacles(
 ): boolean {
   const obstacles = track.arenaObstacles;
   if (!obstacles || obstacles.length === 0) return false;
-  const carRad = 6.2;
+  const carRad = 4.9;
 
   for (let i = 0; i < obstacles.length; i++) {
     const obs = obstacles[i];
@@ -1384,15 +1384,17 @@ export function stepCarPhysics(
     (car.isHuman ? 1.0 : 1.0 + Math.max(0, aiMult - 1.0) * 1.45);
   const baseBrake = 250 * Math.max(0.85, speedScale);
   const baseSteerRate =
-    (4.15 + tireLvl * 0.14) * (speedScale < 0.95 ? 0.98 : 1.0) * (pu.frozenTimer > 0 ? 0.65 : 1.0);
+    (car.isHuman ? 3.3 + tireLvl * 0.09 : 3.85 + tireLvl * 0.1) *
+    (speedScale < 0.95 ? 0.98 : 1.0) *
+    (pu.frozenTimer > 0 ? 0.65 : 1.0);
 
   const surf = SURFACES[car.currentSurface];
 
-  // Tires refine drift precision without making loose surfaces feel glued on rails
-  const gripBonus = tireLvl * 0.006;
-  let targetLatRetention = Math.max(0.88, surf.lateralRetention - gripBonus);
+  // Tires refine cornering bite cleanly without making loose surfaces feel like ice
+  const gripBonus = tireLvl * 0.008;
+  let targetLatRetention = Math.max(0.76, surf.lateralRetention - gripBonus);
   if (pu.frozenTimer > 0) {
-    targetLatRetention = 0.99; // Cryo Freeze turns tires into pure skating ice!
+    targetLatRetention = 0.975; // Cryo Freeze turns tires into slippery ice!
   }
 
   // Suspension mitigates Mud & Water slowdown (Anti-Grav, Star & Mega Boost ignore ground mud/water!)
@@ -1426,43 +1428,44 @@ export function stepCarPhysics(
   const onPower = (input.up || car.boosting) && rearHasGrip;
   const breakawayDeg =
     car.currentSurface === SurfaceType.Tarmac
-      ? onPower ? 9 : 14
+      ? onPower ? 16 : 20
       : car.currentSurface === SurfaceType.WetTarmac
-        ? onPower ? 6 : 10
-        : onPower ? 5 : 8; // 2WD RWD kicks the tail out eagerly on throttle across every surface!
+        ? onPower ? 12 : 16
+        : onPower ? 10 : 14; // Predictable grip on normal turns; brake/handbrake kicks into rally drift!
 
   const turningNow = (input.left || input.right) && !isAirborne && car.spinTimer <= 0;
   const trailBraking = Boolean(input.down && turningNow && rearHasGrip && curFwd > 55);
   const inActiveDrift = rearHasGrip && curSpeed > 38 && (absSlipDeg > breakawayDeg || car.handbraking || trailBraking);
 
   if (car.isHuman) {
+    const tarmacGripScale = car.currentSurface === SurfaceType.Tarmac ? 0.45 : 1.0;
     if (trailBraking) {
-      // Colin McRae / Art of Rally trail-braking weight transfer: braking while turning unloads rear -> instant flick!
-      targetLatRetention = Math.min(0.992, targetLatRetention + 0.048);
-    } else if (turningNow && onPower && curSpeed > 34) {
-      // 2WD power-oversteer: stomping gas/turbo mid-turn breaks rear lateral traction!
-      const speedRatio = Math.min(1, (curSpeed - 34) / 85);
-      const powerSlip = car.boosting ? 0.068 : 0.048;
-      targetLatRetention = Math.min(0.991, targetLatRetention + powerSlip * speedRatio);
-    } else if (turningNow && curSpeed > 46) {
-      const speedRatio = Math.min(1, (curSpeed - 46) / 95);
-      targetLatRetention = Math.min(0.982, targetLatRetention + 0.022 * speedRatio);
+      // Trail-braking weight transfer: braking while turning unloads rear for clean corner-entry rotation
+      targetLatRetention = Math.min(0.955, targetLatRetention + 0.035);
+    } else if (turningNow && onPower && curSpeed > 44) {
+      // Mild, controllable power-oversteer on loose surfaces (planted on dry Tarmac)
+      const speedRatio = Math.min(1, (curSpeed - 44) / 95);
+      const powerSlip = (car.boosting ? 0.032 : 0.018) * tarmacGripScale;
+      targetLatRetention = Math.min(0.95, targetLatRetention + powerSlip * speedRatio);
+    } else if (turningNow && curSpeed > 52) {
+      const speedRatio = Math.min(1, (curSpeed - 52) / 100);
+      targetLatRetention = Math.min(0.935, targetLatRetention + 0.008 * tarmacGripScale * speedRatio);
     }
     if (inActiveDrift) {
-      // Post-stall 2WD drift envelope: lifting off the gas hooks the rear back up; staying on throttle holds big sideways angles!
-      const postStall = Math.min(1, (absSlipDeg - breakawayDeg) / 26);
-      const throttleKeep = onPower ? 0.032 : 0.008;
-      targetLatRetention = Math.min(0.992, targetLatRetention + throttleKeep * postStall);
+      // Controllable rally drift envelope: staying on throttle holds smooth angles without ice-skating
+      const postStall = Math.min(1, Math.max(0, (absSlipDeg - breakawayDeg) / 28));
+      const throttleKeep = (onPower ? 0.018 : 0.004) * (car.currentSurface === SurfaceType.Tarmac ? 0.65 : 1.0);
+      targetLatRetention = Math.min(0.958, targetLatRetention + throttleKeep * postStall);
     }
   } else if (aiHunting) {
     // Sega Rally style masked catch-up: hunting AI grips corners crisply to reel the player in!
-    targetLatRetention = Math.min(targetLatRetention, 0.86);
+    targetLatRetention = Math.min(targetLatRetention, 0.82);
   }
 
   car.handbraking = input.handbrake && !isAirborne && car.spinTimer <= 0;
   if (car.handbraking) {
-    targetLatRetention = Math.min(0.992, targetLatRetention + 0.065);
-    targetDrag *= 0.994;
+    targetLatRetention = Math.min(0.968, targetLatRetention + 0.065);
+    targetDrag *= 0.992;
   }
 
   // Recharging Turbo Boost logic (must recharge to >= 50% before engaging; Hyper Jet power-up forces boost ON!)
@@ -1560,6 +1563,7 @@ export function stepCarPhysics(
 
   if (car.spinTimer > 0) {
     car.spinTimer -= dt;
+    car.steerSmooth = 0;
     car.angle += car.angularVel * dt;
     car.vx *= 0.985;
     car.vy *= 0.985;
@@ -1567,68 +1571,105 @@ export function stepCarPhysics(
     if (!onRampSlope && !isHovering && car.z > 0) {
       car.z = Math.max(0, car.z - 40 * dt);
     }
-    // Steering: classic 2WD RWD turn-in + throttle-induced power-oversteer yaw kick!
-    const steerInput = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+    // Progressive, speed-sensitive steering for crisp keyboard micro-taps & controllable rally drifts
+    const rawSteer = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+    let steerInput = rawSteer;
+    if (car.isHuman) {
+      let s = car.steerSmooth ?? 0;
+      if (rawSteer !== 0) {
+        // Faster crossing through zero when counter-steering / reversing direction; crisp ~0.10s ramp to full lock
+        const reversing = s !== 0 && Math.sign(rawSteer) !== Math.sign(s);
+        const rampRate = reversing ? 16.0 : 10.2;
+        const delta = rawSteer - s;
+        const step = rampRate * dt;
+        s = Math.abs(delta) <= step ? rawSteer : s + Math.sign(delta) * step;
+      } else {
+        // Crisp self-centering when steering keys are released
+        const step = 20.0 * dt;
+        s = Math.abs(s) <= step ? 0 : s - Math.sign(s) * step;
+      }
+      car.steerSmooth = s;
+      // Non-linear response curve: short taps give fine lane corrections, holding delivers full lock
+      steerInput = Math.sign(s) * (0.55 * Math.abs(s) + 0.45 * s * s);
+    } else {
+      car.steerSmooth = rawSteer;
+    }
+
     const speed = Math.hypot(car.vx, car.vy);
-    // When standing up on the front wheels (nose-stand!), steering feels lighter/twitchier with no rear stability
-    const steerAuthority = Math.min(1, speed / 20) * (0.48 + 0.52 * car.effectiveSteer) * (rearHasGrip ? 1.0 : 0.55);
+    // Speed-sensitive steering taper for human cars: agile in slow hairpins, calm & planted at high speed!
+    const highSpeedTaper =
+      car.isHuman && !car.handbraking
+        ? 1.0 - 0.3 * Math.max(0, Math.min(1, (speed - 65) / 145))
+        : 1.0;
+    // When standing up on the front wheels (nose-stand!), steering feels lighter with less rear stability
+    const steerAuthority =
+      Math.min(1, speed / 20) * (0.52 + 0.48 * car.effectiveSteer) * highSpeedTaper * (rearHasGrip ? 1.0 : 0.65);
     const reverseSign = forwardVel < -10 ? -1 : 1;
+
+    // Turning right (+1) puts velocity to the car's left (lateralVel < 0); counter-steering left (-1) matches lateralVel's sign!
     const isCounterSteering =
-      steerInput !== 0 &&
-      Math.abs(lateralVel) > 10 &&
-      Math.sign(steerInput) !== Math.sign(lateralVel);
+      rawSteer !== 0 &&
+      Math.abs(lateralVel) > 8 &&
+      Math.sign(rawSteer) === Math.sign(lateralVel);
 
-    // 2WD RWD Oversteer + Trail-Brake Flick: pressing gas/turbo OR trail-braking while steering kicks the tail out!
+    // Controlled rally yaw multipliers (save big snap-rotation for Handbrake & Trail-Braking!)
     const rwdOversteerBoost =
-      car.isHuman && trailBraking && !isCounterSteering
-        ? 1.32
-        : car.isHuman && onPower && !isCounterSteering && speed > 40
-          ? car.boosting
-            ? 1.48
-            : car.currentSurface === SurfaceType.Tarmac
-              ? 1.24
-              : 1.38
-          : 1.0;
+      car.isHuman && isCounterSteering
+        ? 1.05
+        : car.isHuman && trailBraking
+          ? 1.14
+          : car.isHuman && onPower && speed > 45
+            ? car.currentSurface === SurfaceType.Tarmac
+              ? 1.0
+              : car.boosting
+                ? 1.12
+                : 1.06
+            : 1.0;
 
-    // Keyboard-friendly Sega Rally / Wreckfest 28-48 deg drift sweet-spot yaw damping:
-    // lets you smoothly hold dramatic 40-deg sideways arcs at 220+ km/h without twitchy snap-overs!
-    const inSweetSpot = car.isHuman && !car.handbraking && absSlipDeg >= 28 && absSlipDeg <= 48 && !isCounterSteering;
-    const sweetSpotDamp = inSweetSpot ? 0.78 : 1.0;
+    // Smooth yaw damping inside active drifts so sustained slides stay steady instead of snapping around
+    const inSweetSpot = car.isHuman && !car.handbraking && absSlipDeg >= 20 && absSlipDeg <= 44 && !isCounterSteering;
+    const sweetSpotDamp = inSweetSpot ? 0.82 : 1.0;
 
     const driftYawBoost =
       (car.handbraking
-        ? 1.56
+        ? 1.34
         : inActiveDrift && !isCounterSteering && car.isHuman
-          ? Math.max(1.32, rwdOversteerBoost)
+          ? Math.max(1.06, rwdOversteerBoost)
           : rwdOversteerBoost) * sweetSpotDamp;
 
-    if (steerInput !== 0) {
+    if (Math.abs(steerInput) > 0.005) {
       const targetYaw = steerInput * baseSteerRate * steerAuthority * driftYawBoost * reverseSign;
-      car.angularVel += (targetYaw - car.angularVel) * Math.min(1, 34 * dt);
+      const yawResp = car.isHuman ? 22 : 30;
+      car.angularVel += (targetYaw - car.angularVel) * Math.min(1, yawResp * dt);
     } else {
-      // Wheels snap straight back to center immediately when steering is released!
-      car.angularVel *= Math.exp(-52 * dt);
-      if (Math.abs(car.angularVel) < 0.08) {
+      // Wheels snap cleanly back to straight tracking when steering is released!
+      car.angularVel *= Math.exp(-36 * dt);
+      if (Math.abs(car.angularVel) < 0.05) {
         car.angularVel = 0;
       }
     }
 
-    // Extra RWD rear-wheel power-oversteer kick when mashing throttle mid-slide!
-    if (car.isHuman && onPower && steerInput !== 0 && !isCounterSteering && speed > 42) {
-      const looseMult = car.currentSurface === SurfaceType.Tarmac ? 0.55 : 1.0;
-      const tailKick = steerInput * (car.boosting ? 2.6 : 1.45) * looseMult * dt;
+    // Subtle tail kick ONLY when deliberately handbraking or boosting hard on loose gravel/snow
+    if (
+      car.isHuman &&
+      (car.handbraking || (car.boosting && car.currentSurface !== SurfaceType.Tarmac)) &&
+      rawSteer !== 0 &&
+      !isCounterSteering &&
+      speed > 48
+    ) {
+      const tailKick = steerInput * (car.handbraking ? 0.75 : 0.45) * dt;
       car.angularVel += tailKick;
     }
 
     car.angle += car.angularVel * dt;
 
-    // Wider 2WD oversteer slip envelope (~60 deg) so you can throw huge Scandinavian flicks & power-slides!
-    if (car.isHuman && !car.handbraking && speed > 42) {
+    // Controllable rally slip envelope (~41 deg on power, ~53 deg on handbrake — never spins backwards uncontrollably!)
+    if (car.isHuman && speed > 42) {
       const velAng = Math.atan2(car.vy, car.vx);
       let slipAfter = car.angle - velAng;
       while (slipAfter > Math.PI) slipAfter -= Math.PI * 2;
       while (slipAfter < -Math.PI) slipAfter += Math.PI * 2;
-      const maxSlip = onPower ? 1.06 : 0.9; // ~60 deg on throttle, ~51 deg off throttle
+      const maxSlip = car.handbraking ? 0.92 : onPower ? 0.72 : 0.62;
       if (Math.abs(slipAfter) > maxSlip) {
         car.angle = velAng + Math.sign(slipAfter) * maxSlip;
         car.angularVel *= 0.45;
@@ -1701,15 +1742,15 @@ export function stepCarPhysics(
       }
     }
 
-    // Apply rolling drag, cornering scrub, & Art of Rally / Sega Rally drift momentum!
+    // Apply rolling drag, cornering scrub, & crisp self-aligning traction recovery!
     const frameScale = dt * 60;
     const straightenGrip =
       car.handbraking
         ? 1.0
-        : steerInput === 0
-          ? 0.968 // clean exit hook-up when wheels straighten
+        : rawSteer === 0
+          ? 0.91 // crisp exit hook-up when wheels straighten
           : isCounterSteering
-            ? 0.992 // ride and balance the counter-steer drift around the whole curve!
+            ? 0.945 // counter-steering actively stabilizes and catches the slide!
             : 1.0;
     const isHeavyTerrain = car.currentSurface === SurfaceType.Mud || car.currentSurface === SurfaceType.Water;
     const activeDrag =
@@ -1754,16 +1795,16 @@ export function stepCarPhysics(
     car.vx = nfx * forwardVel + nrx * lateralVel;
     car.vy = nfy * forwardVel + nry * lateralVel;
 
-    // Velocity Vector Redirection (Sega Rally / Wreckfest powered 2WD drift arc bite — ONLY when rear wheels are grounded!):
-    if ((input.up || car.boosting) && rearHasGrip && !car.handbraking && forwardVel > 32 && Math.abs(lateralVel) > 10) {
+    // Velocity Vector Redirection (tires pull momentum toward where the nose is aimed — ONLY when rear wheels are grounded!):
+    if ((input.up || car.boosting) && rearHasGrip && !car.handbraking && forwardVel > 28 && Math.abs(lateralVel) > 6) {
       const totalSpd = Math.hypot(car.vx, car.vy);
       const biteRate =
         car.currentSurface === SurfaceType.Tarmac
-          ? 2.25
+          ? 3.4
           : car.currentSurface === SurfaceType.Snow
-            ? 1.15
-            : 1.85;
-      const blend = Math.min(0.15, biteRate * dt);
+            ? 1.75
+            : 2.5;
+      const blend = Math.min(0.2, biteRate * dt);
       const curDirX = car.vx / (totalSpd || 1);
       const curDirY = car.vy / (totalSpd || 1);
       const bx = curDirX + (nfx - curDirX) * blend;
@@ -1920,7 +1961,7 @@ export function stepCarPhysics(
       // Sideways high-speed barrier dig-in -> dramatic rally barrel-rollover!
       // Slightly higher threshold for AI so they race smartly instead of flipping themselves randomly!
       const sideFactor = Math.abs(-Math.sin(car.angle) * nx + Math.cos(car.angle) * ny);
-      const rollThreshold = (car.isHuman ? 76 : 112) * Math.max(1.0, speedScale);
+      const rollThreshold = (car.isHuman ? 108 : 125) * Math.max(1.0, speedScale);
       if (impact > rollThreshold && sideFactor > 0.65 && car.invulnTimer <= 0 && !isInFlight) {
         const rollDir = (-Math.sin(car.angle) * nx + Math.cos(car.angle) * ny) >= 0 ? 1 : -1;
         // Bounce slightly back into track so the barrel-roll tumbles dramatically along the road!
@@ -1932,8 +1973,8 @@ export function stepCarPhysics(
         return;
       }
 
-      // Head-on high-speed smash explodes like Super Sprint (scaled for blazing arcade pace!)
-      const crashThreshold = 118 * Math.max(1.0, speedScale);
+      // Head-on high-speed smash explodes like Super Sprint (forgiving on glancing wall rubs!)
+      const crashThreshold = 148 * Math.max(1.0, speedScale);
       if (impact > crashThreshold && car.invulnTimer <= 0 && !isInFlight) {
         applyCarImpactDamage(car, -nx, -ny, impact, particles, events, debris, false);
         triggerCrash(car, track, particles, events);
@@ -1942,7 +1983,7 @@ export function stepCarPhysics(
       // Angle-proportional arcade guardrail slide: shallow rubs spark & keep flowing (0.97x), blunt hits scrub harder (0.78x)!
       const preSpd = Math.hypot(car.vx, car.vy) || 1;
       const hitRatio = Math.min(1, impact / preSpd);
-      const bounce = 0.34;
+      const bounce = 0.26;
       car.vx -= (1 + bounce) * vn * nx;
       car.vy -= (1 + bounce) * vn * ny;
       const tangentRetain = 0.97 - hitRatio * 0.19;
@@ -2029,7 +2070,7 @@ export function resolveCarCollisions(
   events: PhysicsEvents,
   debris?: CarDebrisPiece[],
 ): void {
-  const minDist = 12.2;
+  const minDist = 9.8;
 
   for (let i = 0; i < cars.length; i++) {
     const a = cars[i];

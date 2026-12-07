@@ -873,6 +873,9 @@ export function createRallyCarRig(liv: LiverySpec, isGhost = false): RallyCarRig
     if (wp.front) frontWheelPivots.push(pivot);
   }
 
+  // Trimmer visual scale (0.80x) so the widened rally roads feel genuinely spacious!
+  root.scale.setScalar(0.8);
+
   return {
     root,
     body,

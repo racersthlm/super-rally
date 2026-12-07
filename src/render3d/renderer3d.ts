@@ -917,14 +917,14 @@ export class Renderer3D {
     const baseGroundY = bridge.onBridge ? bridge.height : terrain.height;
     const targetCarY = baseGroundY + pose.z * 0.9;
 
-    // Sega Rally / Art of Rally Chase Camera: follow travel velocity vector (0.82 blend!)
-    // so when the car kicks sideways into a 35-45 deg rally drift, you SEE the entire flank sliding across the road!
+    // Crisp Chase Camera: tracks the car's nose closely while still blending 46% travel velocity
+    // so drifts look awesome without hiding your steering angle relative to the road!
     let targetAngle = pose.angle;
     if (speed > 26) {
       const velAngle = Math.atan2(car.vy, car.vx);
       const fwdDot = Math.cos(pose.angle) * Math.cos(velAngle) + Math.sin(pose.angle) * Math.sin(velAngle);
       if (fwdDot > 0.05) {
-        targetAngle = lerpAngle(pose.angle, velAngle, 0.82);
+        targetAngle = lerpAngle(pose.angle, velAngle, 0.46);
       }
     }
 
@@ -935,8 +935,8 @@ export class Renderer3D {
     const targetSurge = Math.max(-3.6, Math.min(4.8, accelRate * 0.016 + (car.boosting ? 2.8 : 0)));
     rig.surge += (targetSurge - rig.surge) * (1 - Math.exp(-8.5 * dt));
 
-    const targetBackDist = 27.5 + Math.min(5.5, speed * 0.025) + rig.surge;
-    const targetCamHeight = 15.8 + Math.min(1.8, speed * 0.008) + pose.z * 0.24;
+    const targetBackDist = 23.4 + Math.min(4.8, speed * 0.02) + rig.surge;
+    const targetCamHeight = 13.6 + Math.min(1.5, speed * 0.007) + pose.z * 0.24;
 
     if (!rig.initialized) {
       rig.angle = targetAngle;
@@ -946,7 +946,7 @@ export class Renderer3D {
       rig.surge = 0;
       rig.initialized = true;
     } else {
-      const angAlpha = 1 - Math.exp(-7.2 * dt);
+      const angAlpha = 1 - Math.exp(-10.5 * dt);
       const smoothAlpha = 1 - Math.exp(-10.5 * dt);
       rig.angle = lerpAngle(rig.angle, targetAngle, angAlpha);
       rig.backDist += (targetBackDist - rig.backDist) * smoothAlpha;

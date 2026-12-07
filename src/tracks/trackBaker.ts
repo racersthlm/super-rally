@@ -62,13 +62,14 @@ function sampleClosedSpline(def: TrackDefinition): { nodes: SampledNode[]; kerbs
   const subSteps = 24;
   const raw: RawSample[] = [];
 
+  const roadWidthMult = 1.58;
   for (let i = 0; i < n; i++) {
     const p0 = pts[(i - 1 + n) % n];
     const p1 = pts[i];
     const p2 = pts[(i + 1) % n];
     const p3 = pts[(i + 2) % n];
-    const w1 = p1.width ?? def.defaultWidth;
-    const w2 = p2.width ?? def.defaultWidth;
+    const w1 = Math.min(53, (p1.width ?? def.defaultWidth) * roadWidthMult);
+    const w2 = Math.min(53, (p2.width ?? def.defaultWidth) * roadWidthMult);
 
     for (let s = 0; s < subSteps; s++) {
       const f = s / subSteps;

@@ -676,6 +676,8 @@ export interface CarState {
   vy: number;
   angle: number;
   angularVel: number;
+  /** Progressive smoothed steering input (-1..1) for crisp keyboard tap control */
+  steerSmooth?: number;
 
   /** Elevation layer: 0 = ground, 1 = on bridge overpass */
   layer: 0 | 1;

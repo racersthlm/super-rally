@@ -2784,7 +2784,7 @@ export class RallyGame {
         this.partyState?.kind === 'knockout' ||
         this.partyState?.kind === 'drift_king' ||
         this.partyState?.kind === 'drone_hunt';
-      const speedScale = this.cameraMode === 'chase3d' ? 1.18 : 1.14;
+      const speedScale = this.cameraMode === 'chase3d' ? 1.03 : 1.0;
       const accelScale = 0.96;
       const nowPerf = performance.now();
 
