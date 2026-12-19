@@ -156,6 +156,15 @@ export class SoundEngine {
   private engineBands: EngineBandNode[] = [];
   private loops = new Map<string, LoopChannel>();
 
+  // Brutal Rocket Afterburner Boost synth nodes (turbulent combustion roar + distorted exhaust growl!)
+  private rocketBoostGain: GainNode | null = null;
+  private rocketJetFilter: BiquadFilterNode | null = null;
+  private rocketGrowlOsc: OscillatorNode | null = null;
+  private rocketSubOsc: OscillatorNode | null = null;
+  private rocketFlutterLfo: OscillatorNode | null = null;
+  private lastBoostIgniteMs = 0;
+  private nextBoostCrackleMs = 0;
+
   // Dynamic gearbox, BOV & cooldown state
   private currentGear = 0;
   private wasBoosting = false;
@@ -316,10 +325,179 @@ export class SoundEngine {
       this.voiceBus = voiceBus;
 
       this.unlocked = true;
+      this.setupRocketAfterburnerSynth(ctx, engineBus);
       this.startDecodingSamples(ctx);
     } catch {
       // Ignore Web Audio errors in headless environments
     }
+  }
+
+  /**
+   * Builds a continuous multi-layered Brutal Rocket Afterburner synth bus:
+   * - Turbulent pink/brown rocket combustion noise -> Sub-Rumble LP + Sweeping Jet Flame BP -> Overdrive WaveShaper
+   * - Ripping straight-pipe Sawtooth + Sub-Octave exhaust growl modulated by a 32 Hz flame-flutter LFO
+   */
+  private setupRocketAfterburnerSynth(ctx: AudioContext, dest: AudioNode): void {
+    // 2.5s seamless looping turbulent combustion noise buffer (weighted brown + pink grit)
+    const sampleRate = ctx.sampleRate;
+    const len = Math.floor(sampleRate * 2.5);
+    const noiseBuf = ctx.createBuffer(1, len, sampleRate);
+    const out = noiseBuf.getChannelData(0);
+    let brown = 0;
+    let b0 = 0;
+    let b1 = 0;
+    let b2 = 0;
+    for (let i = 0; i < len; i++) {
+      const white = Math.random() * 2 - 1;
+      brown = (brown + 0.045 * white) / 1.045;
+      b0 = 0.997 * b0 + white * 0.029;
+      b1 = 0.985 * b1 + white * 0.032;
+      b2 = 0.95 * b2 + white * 0.048;
+      const pink = b0 + b1 + b2 + white * 0.08;
+      // Add occasional micro-crackle combustion spikes
+      const crackle = Math.random() < 0.008 ? (Math.random() * 2 - 1) * 0.85 : 0;
+      out[i] = Math.max(-1, Math.min(1, brown * 2.6 + pink * 0.95 + crackle));
+    }
+    // Crossfade last 2048 samples into start for clickless looping
+    const xf = Math.min(2048, len >> 2);
+    for (let i = 0; i < xf; i++) {
+      const t = i / xf;
+      out[len - xf + i] = out[len - xf + i] * (1 - t) + out[i] * t;
+    }
+
+    const noiseSrc = ctx.createBufferSource();
+    noiseSrc.buffer = noiseBuf;
+    noiseSrc.loop = true;
+
+    // Asymmetric warm-overdrive WaveShaper for brutal roaring flame grit
+    const shaper = ctx.createWaveShaper();
+    const curve = new Float32Array(1024);
+    for (let i = 0; i < 1024; i++) {
+      const x = (i * 2) / 1024 - 1;
+      curve[i] = Math.tanh(x * 3.4 + 0.14 * x * x);
+    }
+    shaper.curve = curve;
+    shaper.oversample = '2x';
+
+    // Layer A1: Earth-shaking sub-bass rocket thunder (LP @ 165 Hz)
+    const subLp = ctx.createBiquadFilter();
+    subLp.type = 'lowpass';
+    subLp.frequency.value = 165;
+    subLp.Q.value = 1.15;
+    const subGain = ctx.createGain();
+    subGain.gain.value = 1.45;
+
+    // Layer A2: Sweeping supersonic jet flame thrust (BP @ 620..1500 Hz)
+    const jetBp = ctx.createBiquadFilter();
+    jetBp.type = 'bandpass';
+    jetBp.frequency.value = 680;
+    jetBp.Q.value = 0.78;
+    const jetGain = ctx.createGain();
+    jetGain.gain.value = 1.15;
+
+    noiseSrc.connect(subLp);
+    subLp.connect(subGain);
+    subGain.connect(shaper);
+
+    noiseSrc.connect(jetBp);
+    jetBp.connect(jetGain);
+    jetGain.connect(shaper);
+
+    // Layer B: Brutal straight-pipe rally exhaust growl + sub-bass rumble modulated by 32 Hz flame-flutter!
+    const growlOsc = ctx.createOscillator();
+    growlOsc.type = 'sawtooth';
+    growlOsc.frequency.value = 58;
+
+    const subOsc = ctx.createOscillator();
+    subOsc.type = 'triangle';
+    subOsc.frequency.value = 29;
+
+    const growlLp = ctx.createBiquadFilter();
+    growlLp.type = 'lowpass';
+    growlLp.frequency.value = 340;
+    growlLp.Q.value = 2.2;
+
+    const growlModGain = ctx.createGain();
+    growlModGain.gain.value = 0.52;
+
+    const flutterLfo = ctx.createOscillator();
+    flutterLfo.type = 'sine';
+    flutterLfo.frequency.value = 32;
+    const flutterDepth = ctx.createGain();
+    flutterDepth.gain.value = 0.28;
+    flutterLfo.connect(flutterDepth);
+    flutterDepth.connect(growlModGain.gain);
+
+    growlOsc.connect(growlLp);
+    subOsc.connect(growlLp);
+    growlLp.connect(growlModGain);
+    growlModGain.connect(shaper);
+
+    // Master Rocket Afterburner bus gain (0 when idle, rockets up when boosting!)
+    const boostGain = ctx.createGain();
+    boostGain.gain.value = 0;
+
+    shaper.connect(boostGain);
+    boostGain.connect(dest);
+
+    noiseSrc.start(0);
+    growlOsc.start(0);
+    subOsc.start(0);
+    flutterLfo.start(0);
+
+    this.rocketBoostGain = boostGain;
+    this.rocketJetFilter = jetBp;
+    this.rocketGrowlOsc = growlOsc;
+    this.rocketSubOsc = subOsc;
+    this.rocketFlutterLfo = flutterLfo;
+  }
+
+  /** Explosive Rocket Afterburner Ignition Blast (shotgun backfire + low-passed explosion boom + sub-bass kick!) */
+  private playBoostIgnite(): void {
+    if (!this.ctx || !this.sfxBus || this.muted) return;
+    const nowMs = performance.now();
+    if (nowMs - this.lastBoostIgniteMs < 260) return;
+    this.lastBoostIgniteMs = nowMs;
+
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    // 1. Double-barrel Group-B shotgun exhaust backfire crack!
+    this.playSample('backfire', 1.35, 0.76, 0, { jitter: 0.06 });
+    this.playSample('backfire', 0.92, 1.06, 0.032, { jitter: 0.08 });
+
+    // 2. Low-passed explosion "THOOM!" afterburner light-up punch
+    const expBuf = this.buffers.get('explosion');
+    if (expBuf) {
+      const src = ctx.createBufferSource();
+      src.buffer = expBuf;
+      src.playbackRate.setValueAtTime(0.88, now);
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(340, now);
+      lp.frequency.exponentialRampToValueAtTime(110, now + 0.36);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.95, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
+      src.connect(lp);
+      lp.connect(g);
+      g.connect(this.sfxBus);
+      src.start(now, 0);
+      src.stop(now + 0.4);
+    }
+
+    // 3. Chest-thumping sub-bass rocket ignition drop (128 Hz -> 34 Hz)
+    const kickOsc = ctx.createOscillator();
+    kickOsc.type = 'triangle';
+    kickOsc.frequency.setValueAtTime(128, now);
+    kickOsc.frequency.exponentialRampToValueAtTime(34, now + 0.26);
+    const kickGain = ctx.createGain();
+    kickGain.gain.setValueAtTime(0.62, now);
+    kickGain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+    kickOsc.connect(kickGain);
+    kickGain.connect(this.sfxBus);
+    kickOsc.start(now);
+    kickOsc.stop(now + 0.3);
   }
 
   private startDecodingSamples(ctx: AudioContext): void {
@@ -525,6 +703,14 @@ export class SoundEngine {
     ch.src.playbackRate.setTargetAtTime(Math.max(0.35, Math.min(2.2, rate)), now, tc);
   }
 
+  private engineVoicePitch = 1.0;
+  private engineTurboFlutter = 1.0;
+
+  setEngineVoice(pitchMult: number, turboFlutterMult = 1.0): void {
+    this.engineVoicePitch = Math.max(0.72, Math.min(1.28, pitchMult));
+    this.engineTurboFlutter = Math.max(0.4, Math.min(1.5, turboFlutterMult));
+  }
+
   updateDrivingAudio(
     active: boolean,
     speed: number,
@@ -540,6 +726,9 @@ export class SoundEngine {
     const now = this.ctx.currentTime;
     if (!active || this.muted) {
       this.engineMasterGain.gain.setTargetAtTime(0, now, 0.06);
+      if (this.rocketBoostGain) {
+        this.rocketBoostGain.gain.setTargetAtTime(0, now, 0.04);
+      }
       for (const ch of this.loops.values()) {
         ch.gain.gain.setTargetAtTime(0, now, 0.06);
       }
@@ -548,15 +737,24 @@ export class SoundEngine {
       return;
     }
 
-    // Real Turbo Wastegate Flutter + Exhaust Backfire Pop on Turbo / high-speed lift-off!
-    if (this.wasBoosting && !boosting) {
-      this.playTurboFlutter(1.1);
+    // Explosive Rocket Afterburner Ignition Blast on boost engage + fierce Backfire/Flutter on release!
+    if (!this.wasBoosting && boosting) {
+      this.playBoostIgnite();
+      this.nextBoostCrackleMs = performance.now() + 260 + Math.random() * 180;
+    } else if (this.wasBoosting && !boosting) {
+      this.playTurboFlutter(1.2 * this.engineTurboFlutter);
       this.playBackfire();
     } else if (this.wasThrottle && !throttle && speed > 160) {
-      this.playTurboFlutter(0.7);
+      this.playTurboFlutter(0.7 * this.engineTurboFlutter);
     }
     this.wasBoosting = boosting;
     this.wasThrottle = throttle;
+
+    // Periodic roaring exhaust flame crackle pops while holding Rocket Boost!
+    if (boosting && performance.now() >= this.nextBoostCrackleMs) {
+      this.nextBoostCrackleMs = performance.now() + 220 + Math.random() * 240;
+      this.playSample('backfire', 0.62, 0.85 + Math.random() * 0.42, 0, { maxDur: 0.18, fadeOut: 0.08 });
+    }
 
     // 5-Speed Sequential Rally Gearbox with hysteresis + real gear shift audio
     const normSpeed = Math.max(0, Math.min(1.5, speed / 225));
@@ -595,14 +793,14 @@ export class SoundEngine {
     const rpm = this.smoothedRpm;
     const inShiftCut = now < this.shiftCutUntil;
 
-    // Map normalized RPM -> real Subaru Boxer-4 physical RPM (1,050 RPM idle -> 8,000+ RPM redline!)
-    const physRpm = 1050 + rpm * 6750 + (boosting ? 450 : 0);
+    // Map normalized RPM -> real Subaru Boxer-4 physical RPM (1,050 RPM idle -> 8,500+ RPM redline under boost!)
+    const physRpm = 1050 + rpm * 6750 + (boosting ? 780 : 0);
 
-    // Equal-power multi-band RPM crossfade across the 4 real engine recordings (1k / 2k / 4k / 7k)
+    // Equal-power multi-band RPM crossfade across the 4 real engine recordings (modulated by Rally Car Class!)
     const bands = this.engineBands;
     for (let i = 0; i < bands.length; i++) {
       const b = bands[i];
-      const rate = Math.max(0.5, Math.min(1.85, physRpm / b.rpm));
+      const rate = Math.max(0.45, Math.min(2.0, (physRpm / b.rpm) * this.engineVoicePitch));
       b.src.playbackRate.setTargetAtTime(rate, now, 0.028);
 
       let weight = 0;
@@ -626,17 +824,30 @@ export class SoundEngine {
 
     // Throttle load opens up the Boxer-4 exhaust brightness & presence cleanly
     const load = throttle || boosting ? 1.0 : 0.36;
-    const engCutoff = 1900 + rpm * 5500 * load + (boosting ? 2500 : 0);
-    this.engineFilter.frequency.setTargetAtTime(engCutoff, now, 0.04);
+    const engCutoff = 1900 + rpm * 5500 * load + (boosting ? 3800 : 0);
+    this.engineFilter.frequency.setTargetAtTime(engCutoff, now, 0.035);
 
     const engVol = inShiftCut
-      ? 0.12
-      : (0.26 + rpm * 0.22 + (boosting ? 0.09 : 0)) * (0.68 + load * 0.32);
-    this.engineMasterGain.gain.setTargetAtTime(engVol, now, 0.028);
+      ? 0.14
+      : (0.26 + rpm * 0.22 + (boosting ? 0.15 : 0)) * (0.68 + load * 0.32);
+    this.engineMasterGain.gain.setTargetAtTime(engVol, now, 0.025);
 
-    // Real Turbo Spool loop (prominent on Turbo Boost, light under heavy full-throttle boost)
+    // Brutal Rocket Afterburner Continuous Roar & Straight-Pipe Exhaust Growl!
+    if (this.rocketBoostGain && this.rocketJetFilter && this.rocketGrowlOsc && this.rocketSubOsc && this.rocketFlutterLfo) {
+      const boostTarget = boosting ? 0.68 + Math.min(0.16, normSpeed * 0.14) : 0;
+      this.rocketBoostGain.gain.setTargetAtTime(boostTarget, now, boosting ? 0.03 : 0.055);
+      if (boosting) {
+        this.rocketJetFilter.frequency.setTargetAtTime(620 + normSpeed * 780 + rpm * 240, now, 0.04);
+        const growlHz = (52 + rpm * 38 + normSpeed * 14) * this.engineVoicePitch;
+        this.rocketGrowlOsc.frequency.setTargetAtTime(growlHz, now, 0.035);
+        this.rocketSubOsc.frequency.setTargetAtTime(growlHz * 0.5, now, 0.035);
+        this.rocketFlutterLfo.frequency.setTargetAtTime(28 + rpm * 16, now, 0.05);
+      }
+    }
+
+    // Real Turbo Spool loop (screaming turbine whistle layered over the rocket afterburner roar!)
     const spoolAmt = boosting ? 1.0 : throttle && rpm > 0.65 ? (rpm - 0.65) * 0.45 : 0;
-    this.setLoop('turboSpool', spoolAmt * (boosting ? 0.34 : 0.1), 0.78 + rpm * 0.48 + (boosting ? 0.18 : 0), now, 0.05);
+    this.setLoop('turboSpool', spoolAmt * (boosting ? 0.52 : 0.1), 0.85 + rpm * 0.52 + (boosting ? 0.28 : 0), now, 0.04);
 
     // --- REAL SURFACE LOOPS (Gravel, Tire Squeal, Mud, Water, Snow/Grass) + WIND ---
     const kind = SURFACES[surface].audioKind;

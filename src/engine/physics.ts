@@ -1,3 +1,4 @@
+import { getCarClassSpec } from '../config/carClasses';
 import { SURFACES } from '../config/surfaces';
 import { sampleTerrainSlope } from '../tracks/terrainHeight';
 import {
@@ -1356,11 +1357,12 @@ export function stepCarPhysics(
     );
   }
 
-  // Upgrade bonuses (0..5 levels)
+  // Upgrade bonuses (0..5 levels) + Real 5-Class Rally Car Physics Profile!
   const tireLvl = car.upgrades.tires;
   const suspLvl = car.upgrades.suspension;
   const turboLvl = car.upgrades.turbo;
   const speedLvl = car.upgrades.topSpeed;
+  const cls = getCarClassSpec(car.carClassIdx);
 
   const aiMult = car.isHuman ? 1.0 : Math.max(0.8, Math.min(1.65, car.aiPaceMult || 1.0));
   const aiHunting = !car.isHuman && aiMult > 1.08;
@@ -1376,28 +1378,31 @@ export function stepCarPhysics(
     (pu.megaBoostTimer > 0 ? 1.55 : 1.0) *
     (isHovering ? 1.18 : 1.0) *
     (pu.empSlowTimer > 0 ? 0.55 : 1.0);
-  const baseMaxSpeed = (182 + speedLvl * 9.0) * speedScale * aiMult * dmgSpeedMult * powerUpSpeedMult;
+  const baseMaxSpeed =
+    (182 + speedLvl * 9.0) * cls.topSpeedMult * speedScale * aiMult * dmgSpeedMult * powerUpSpeedMult;
   const baseAccel =
     (210 + turboLvl * 18) *
+    cls.accelMult *
     accelScale *
     powerUpAccelMult *
     (car.isHuman ? 1.0 : 1.0 + Math.max(0, aiMult - 1.0) * 1.45);
   const baseBrake = 250 * Math.max(0.85, speedScale);
   const baseSteerRate =
     (car.isHuman ? 3.3 + tireLvl * 0.09 : 3.85 + tireLvl * 0.1) *
+    cls.steerMult *
     (speedScale < 0.95 ? 0.98 : 1.0) *
     (pu.frozenTimer > 0 ? 0.65 : 1.0);
 
   const surf = SURFACES[car.currentSurface];
 
-  // Tires refine cornering bite cleanly without making loose surfaces feel like ice
-  const gripBonus = tireLvl * 0.008;
-  let targetLatRetention = Math.max(0.76, surf.lateralRetention - gripBonus);
+  // Tires + car class refine cornering bite cleanly without making loose surfaces feel like ice
+  const gripBonus = tireLvl * 0.008 + cls.gripBonus;
+  let targetLatRetention = Math.max(0.75, Math.min(0.955, surf.lateralRetention - gripBonus));
   if (pu.frozenTimer > 0) {
     targetLatRetention = 0.975; // Cryo Freeze turns tires into slippery ice!
   }
 
-  // Suspension mitigates Mud & Water slowdown (Anti-Grav, Star & Mega Boost ignore ground mud/water!)
+  // Suspension + Off-Road class spec mitigates Mud, Water, Gravel & Snow slowdown!
   let targetAccelMult = surf.accelMult;
   let targetMaxMult = surf.maxSpeedMult;
   let targetDrag = surf.linearDrag;
@@ -1406,10 +1411,14 @@ export function stepCarPhysics(
     targetMaxMult = Math.max(targetMaxMult, 1.02);
     targetDrag = Math.max(targetDrag, 0.993);
   } else if (car.currentSurface === SurfaceType.Mud || car.currentSurface === SurfaceType.Water) {
-    const mudRelief = suspLvl * 0.04 + (aiHunting ? 0.16 : 0);
-    targetAccelMult = Math.min(0.98, surf.accelMult + mudRelief);
-    targetMaxMult = Math.min(0.97, surf.maxSpeedMult + mudRelief);
-    targetDrag = Math.min(0.99, surf.linearDrag + suspLvl * 0.004 + (aiHunting ? 0.012 : 0));
+    const mudRelief = suspLvl * 0.04 + cls.offroadBonus + (aiHunting ? 0.16 : 0);
+    targetAccelMult = Math.max(0.76, Math.min(0.99, surf.accelMult + mudRelief));
+    targetMaxMult = Math.max(0.76, Math.min(0.99, surf.maxSpeedMult + mudRelief));
+    targetDrag = Math.min(0.991, surf.linearDrag + suspLvl * 0.004 + cls.offroadBonus * 0.04 + (aiHunting ? 0.012 : 0));
+  } else if (car.currentSurface === SurfaceType.Gravel || car.currentSurface === SurfaceType.Snow) {
+    const looseRelief = cls.offroadBonus * 0.45;
+    targetAccelMult = Math.max(0.78, Math.min(0.99, surf.accelMult + looseRelief));
+    targetMaxMult = Math.max(0.80, Math.min(0.99, surf.maxSpeedMult + looseRelief));
   }
 
   // Authentic Classic 2WD Rear-Wheel-Drive Rally Oversteer Model (Lancia 037 / Escort Mk2)!
@@ -1421,6 +1430,7 @@ export function stepCarPhysics(
   const curFx = Math.cos(car.angle);
   const curFy = Math.sin(car.angle);
   const curFwd = car.vx * curFx + car.vy * curFy;
+  car.braking = Boolean(input.down && curFwd > 6);
   const curLat = car.vx * -curFy + car.vy * curFx;
   const absSlipRad = Math.atan2(Math.abs(curLat), Math.abs(curFwd) + 8);
   const absSlipDeg = absSlipRad * (180 / Math.PI);
@@ -1768,12 +1778,10 @@ export function stepCarPhysics(
     forwardVel *= Math.pow(activeDrag * turnScrub, frameScale);
     lateralVel *= Math.pow(car.effectiveLateralRetention * straightenGrip, frameScale);
 
-    // Emit turbo exhaust flames OR occasional Group-B antilag backfire pops when braking/drifting hard!
-    if (car.boosting) {
-      const tailX = car.x - nfx * 6.5;
-      const tailY = car.y - nfy * 6.5;
-      particles.emitTurboFlame(tailX, tailY, car.angle, car.vx, car.vy, car.layer);
-    } else if (
+    // Occasional Group-B antilag backfire pops when braking/drifting hard (3D boost flames are rendered directly on the twin exhausts — no round particle bubbles!)
+    if (
+      !car.boosting &&
+      car.powerUps.megaBoostTimer <= 0 &&
       forwardVel > 88 &&
       (car.handbraking || input.down || (!input.up && car.driftIntensity > 0.35)) &&
       Math.random() < 0.055

@@ -379,6 +379,8 @@ export interface BakedTrack {
   propSpawns: TrackPropSpawn[];
   roadBumps: RoadBump[];
   groundCanvas: HTMLCanvasElement;
+  /** Clean 3D terrain albedo canvas without baked 2D flat pixel-art tree squares or 2D signs */
+  groundCanvas3D?: HTMLCanvasElement;
   bridgeCanvas: HTMLCanvasElement;
   /** SurfaceType per pixel on layer 0 (ground) */
   groundSurface: Uint8Array;
@@ -561,6 +563,8 @@ export interface PowerUpBox {
   x: number;
   y: number;
   layer: 0 | 1;
+  /** Exact visible power-up granted on pickup (no random mystery roll!) */
+  kind: PowerUpKind;
   active: boolean;
   respawnTimer: number;
   spinPhase: number;
@@ -658,6 +662,10 @@ export interface InputState {
 export interface CarState {
   id: number;
   name: string;
+  /** Selected 3D Rally Car class index (0..4 -> distinct physics & exhaust voice!) */
+  carClassIdx?: number;
+  /** Unmistakable full-body team paint color ('red' | 'blue' | 'yellow' | 'green') matching announcer voice! */
+  teamColor?: 'red' | 'blue' | 'yellow' | 'green';
   isHuman: boolean;
   isRemoteHuman?: boolean;
   netPeerId?: string | null;
@@ -693,6 +701,7 @@ export interface CarState {
   effectiveMaxSpeed: number;
   effectiveSteer: number;
   handbraking: boolean;
+  braking?: boolean;
   driftIntensity: number;
   /** Recharging turbo boost meter (0..100) */
   turboEnergy: number;

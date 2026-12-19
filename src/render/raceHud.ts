@@ -295,7 +295,7 @@ export class RaceHUD {
               <div class="powerup-icon-wrap" id="hud-pu-icon">?</div>
               <div class="powerup-info">
                 <div class="powerup-name" id="hud-pu-name">NO POWER-UP</div>
-                <div class="powerup-desc" id="hud-pu-desc">Grab a Mystery Box</div>
+                <div class="powerup-desc" id="hud-pu-desc">Drive over a Power-Up Pad</div>
               </div>
               <span class="powerup-keycap" id="hud-pu-key">SPACE</span>
             </div>
@@ -1150,8 +1150,12 @@ export class RaceHUD {
       }
     }
 
-    // 3b. Power-Up Slot (shows ONLY latest held power-up + [SPACE] prompt + active effect timer!)
-    if (this.powerupCardEl && this.powerupIconEl && this.powerupNameEl && this.powerupDescEl && this.powerupKeyEl) {
+    // 3b. Power-Up Slot (hidden cleanly in Pure Rally & Time Trial!)
+    const showItemsHud = state.powerUpBoxes.length > 0 || Boolean(p1.powerUps.held);
+    if (this.powerupCardEl?.parentElement) {
+      this.powerupCardEl.parentElement.style.display = showItemsHud ? '' : 'none';
+    }
+    if (showItemsHud && this.powerupCardEl && this.powerupIconEl && this.powerupNameEl && this.powerupDescEl && this.powerupKeyEl) {
       const held = p1.powerUps.held;
       if (held) {
         const def = POWERUP_DEFS[held];
@@ -1170,7 +1174,7 @@ export class RaceHUD {
         this.powerupIconEl.textContent = '?';
         this.powerupNameEl.textContent = 'NO POWER-UP';
         this.powerupNameEl.style.color = '';
-        this.powerupDescEl.textContent = 'Hit a Mystery Box';
+        this.powerupDescEl.textContent = 'Collect a Power-Up Pad';
         this.powerupKeyEl.style.opacity = '0.35';
       }
     }

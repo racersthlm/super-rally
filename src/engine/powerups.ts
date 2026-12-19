@@ -1,5 +1,5 @@
-import { POWERUP_DEFS, rollRandomPowerUp } from '../config/powerups';
-import { arenaSignedDist } from '../tracks/ctfArenaBaker';
+import { ALL_POWERUP_KINDS, POWERUP_DEFS } from '../config/powerups';
+import { arenaSignedDist } from '../tracks/trackBaker';
 import {
   BakedTrack,
   CarState,
@@ -15,164 +15,142 @@ let nextHazardId = 1;
 /** Target hover height for Anti-Gravity (~3 meters above a 3.6-unit car!) */
 export const ANTIGRAV_HOVER_Z = 11.5;
 
-/** Pick a genuinely random, well-spaced spot on the track (or anywhere open in a CTF Arena!) away from obstacles, other boxes, and cars */
-function pickRandomTrackSpot(
-  track: BakedTrack,
-  boxes: PowerUpBox[],
-  cars: CarState[],
-  ignoreBox?: PowerUpBox,
-): { x: number; y: number; layer: 0 | 1 } {
+/** Deterministic string hash so every track gets a consistent, learnable power-up layout */
+function hashTrackId(id: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < id.length; i++) {
+    h ^= id.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+/** Deterministic curated tactical lineup of 8 distinct visible power-ups per stage */
+function getTrackPowerUpLineup(trackId: string, count: number): PowerUpKind[] {
+  // Prioritize the most exciting, iconic tactical items first while rotating full roster per stage
+  const priorityOrder: PowerUpKind[] = [
+    'rocket',
+    'mega_boost',
+    'shield',
+    'nitro_star',
+    'spring_jump',
+    'mine',
+    'ice_freeze',
+    'emp_shock',
+    'antigrav',
+    'oil_drop',
+    'shockwave',
+    'swap_warp',
+  ];
+  const seed = hashTrackId(trackId);
+  const rot = seed % ALL_POWERUP_KINDS.length;
+  const out: PowerUpKind[] = [];
+  for (let i = 0; i < count; i++) {
+    // Always guarantee Rocket, Hyper Jet, Shield & Star on every track, plus 4 stage-varied tactical items
+    if (i < 4) {
+      out.push(priorityOrder[i]);
+    } else {
+      const idx = 4 + ((i - 4 + rot) % (priorityOrder.length - 4));
+      out.push(priorityOrder[idx]);
+    }
+  }
+  return out;
+}
+
+/** Pick deterministic, evenly spaced visible power-up pad locations around a track or arena */
+export function spawnPowerUpBoxesForTrack(track: BakedTrack): PowerUpBox[] {
+  const count = 8;
+  const lineup = getTrackPowerUpLineup(track.def.id, count);
+  const boxes: PowerUpBox[] = [];
+
   if (track.isArena && track.arenaBounds) {
     const ab = track.arenaBounds;
     const obsList = track.arenaObstacles ?? [];
-    for (let attempt = 0; attempt < 40; attempt++) {
-      const x = ab.minX + 46 + Math.random() * (ab.maxX - ab.minX - 92);
-      const y = ab.minY + 46 + Math.random() * (ab.maxY - ab.minY - 92);
-      const { sd } = arenaSignedDist(x, y, ab.minX, ab.maxX, ab.minY, ab.maxY, ab.cornerRadius);
-      if (sd > -26) continue;
+    const cx = (ab.minX + ab.maxX) * 0.5;
+    const cy = (ab.minY + ab.maxY) * 0.5;
+    const rx = (ab.maxX - ab.minX) * 0.34;
+    const ry = (ab.maxY - ab.minY) * 0.34;
 
-      let blocked = false;
-      for (const obs of obsList) {
-        if (Math.hypot(x - obs.x, y - obs.y) < obs.radius + 26) {
-          blocked = true;
-          break;
-        }
+    for (let i = 0; i < count; i++) {
+      const ang = (i / count) * Math.PI * 2 + 0.35;
+      let px = cx + Math.cos(ang) * rx;
+      let py = cy + Math.sin(ang) * ry;
+
+      // Nudge clear of any arena obstacle or wall
+      for (let nudge = 0; nudge < 12; nudge++) {
+        const { sd } = arenaSignedDist(px, py, ab.minX, ab.maxX, ab.minY, ab.maxY, ab.cornerRadius);
+        const hitsObs = obsList.some((obs) => Math.hypot(px - obs.x, py - obs.y) < obs.radius + 26);
+        if (sd <= -26 && !hitsObs) break;
+        px += (cx - px) * 0.14;
+        py += (cy - py) * 0.14;
       }
-      if (blocked) continue;
-      for (const other of boxes) {
-        if (other === ignoreBox || !other.active) continue;
-        if (Math.hypot(other.x - x, other.y - y) < 110) {
-          blocked = true;
-          break;
-        }
-      }
-      if (blocked) continue;
-      for (const c of cars) {
-        if (Math.hypot(c.x - x, c.y - y) < 68) {
-          blocked = true;
-          break;
-        }
-      }
-      if (blocked) continue;
-      return { x, y, layer: 0 };
+
+      boxes.push({
+        x: px,
+        y: py,
+        layer: 0,
+        kind: lineup[i],
+        active: true,
+        respawnTimer: 0,
+        spinPhase: (i / count) * Math.PI * 2,
+      });
     }
-    // Fallback to a known clear flagSpot
-    if (track.flagSpots && track.flagSpots.length > 0) {
-      const s = track.flagSpots[Math.floor(Math.random() * track.flagSpots.length)];
-      return { x: s.x, y: s.y, layer: 0 };
-    }
+    return boxes;
   }
 
   const nodes = track.nodes;
   const n = nodes.length;
-  for (let attempt = 0; attempt < 28; attempt++) {
-    const idx = 16 + Math.floor(Math.random() * Math.max(1, n - 32));
-    const nd = nodes[idx % n];
-    const latFrac = (Math.random() * 2 - 1) * 0.56;
-    const x = nd.x + nd.nx * latFrac * nd.halfWidth;
-    const y = nd.y + nd.ny * latFrac * nd.halfWidth;
-
-    let tooClose = false;
-    for (const other of boxes) {
-      if (other === ignoreBox || !other.active) continue;
-      if (Math.hypot(other.x - x, other.y - y) < 72) {
-        tooClose = true;
-        break;
-      }
-    }
-    if (tooClose) continue;
-
-    for (const c of cars) {
-      if (Math.hypot(c.x - x, c.y - y) < 55) {
-        tooClose = true;
-        break;
-      }
-    }
-    if (tooClose) continue;
-
-    return { x, y, layer: nd.bridge ? 1 : 0 };
-  }
-
-  // Fallback random spot if track is crowded
-  const idx = 16 + Math.floor(Math.random() * Math.max(1, n - 32));
-  const nd = nodes[idx % n];
-  const latFrac = (Math.random() * 2 - 1) * 0.5;
-  return {
-    x: nd.x + nd.nx * latFrac * nd.halfWidth,
-    y: nd.y + nd.ny * latFrac * nd.halfWidth,
-    layer: nd.bridge ? 1 : 0,
-  };
-}
-
-/** Spawn 8 Mario-Kart style spinning Mystery Power-Up Boxes at genuinely random track locations */
-export function spawnPowerUpBoxesForTrack(track: BakedTrack): PowerUpBox[] {
-  const n = track.nodes.length;
   if (n < 20) return [];
 
-  const boxes: PowerUpBox[] = [];
-  const count = 8;
+  // Evenly distribute the 8 visible pads around the circuit, alternating inside/outside racing lines!
+  const sidePattern = [-0.42, 0.42, 0.0, -0.44, 0.44, 0.0, -0.38, 0.38];
   for (let i = 0; i < count; i++) {
-    const spot = pickRandomTrackSpot(track, boxes, []);
+    const frac = (i + 0.65) / count;
+    const idx = Math.floor(frac * n) % n;
+    const nd = nodes[idx];
+    const latFrac = sidePattern[i % sidePattern.length];
     boxes.push({
-      x: spot.x,
-      y: spot.y,
-      layer: spot.layer,
+      x: nd.x + nd.nx * latFrac * nd.halfWidth,
+      y: nd.y + nd.ny * latFrac * nd.halfWidth,
+      layer: nd.bridge ? 1 : 0,
+      kind: lineup[i],
       active: true,
       respawnTimer: 0,
-      spinPhase: Math.random() * Math.PI * 2,
+      spinPhase: (i / count) * Math.PI * 2,
     });
   }
   return boxes;
 }
 
-/** Relocate boxes to brand-new random locations when a new lap begins (skipping any box right in front of a car!) */
+/** Refresh collected power-up pads at the start of a new lap (keeping their clear known locations & kinds!) */
 export function randomizePowerUpBoxesForNewLap(
   boxes: PowerUpBox[],
-  track: BakedTrack,
-  cars: CarState[],
+  _track: BakedTrack,
+  _cars: CarState[],
 ): void {
   for (const b of boxes) {
-    // Don't yank a box away if a car is literally about to grab it!
-    const nearCar = cars.some((c) => Math.hypot(c.x - b.x, c.y - b.y) < 75);
-    if (nearCar) continue;
-    const spot = pickRandomTrackSpot(track, boxes, cars, b);
-    b.x = spot.x;
-    b.y = spot.y;
-    b.layer = spot.layer;
-    b.active = true;
-    b.respawnTimer = 0;
-  }
-}
-
-function getCarRank(car: CarState, cars: CarState[]): number {
-  let rank = 1;
-  for (const other of cars) {
-    if (other.id !== car.id && other.totalProgress > car.totalProgress) {
-      rank++;
+    if (!b.active) {
+      b.active = true;
+      b.respawnTimer = 0;
     }
   }
-  return rank;
 }
 
-/** Update spinning mystery boxes — ONLY the latest picked-up power-up is kept, and boxes respawn at NEW random locations! */
+/** Update visible power-up pads — driving through a pad ALWAYS grants the EXACT power-up shown on it! */
 export function updatePowerUpBoxes(
   boxes: PowerUpBox[],
   cars: CarState[],
-  track: BakedTrack,
+  _track: BakedTrack,
   particles: ParticleSystem,
   dt: number,
   events: PhysicsEvents,
 ): void {
   for (let i = 0; i < boxes.length; i++) {
     const b = boxes[i];
-    b.spinPhase += dt * 3.8;
+    b.spinPhase += dt * 3.2;
     if (!b.active) {
       b.respawnTimer -= dt;
       if (b.respawnTimer <= 0) {
-        const spot = pickRandomTrackSpot(track, boxes, cars, b);
-        b.x = spot.x;
-        b.y = spot.y;
-        b.layer = spot.layer;
         b.active = true;
       }
       continue;
@@ -183,20 +161,19 @@ export function updatePowerUpBoxes(
       if (car.layer !== b.layer) continue;
       if (car.z > 16) continue;
       const dist = Math.hypot(car.x - b.x, car.y - b.y);
-      if (dist < 14.5) {
+      if (dist < 15.0) {
         b.active = false;
         b.respawnTimer = 7.5;
 
-        const rank = getCarRank(car, cars);
-        const rolled = rollRandomPowerUp(rank, cars.length, car.powerUps.held);
-        // Rule: only the LATEST picked up power-up is possible to use!
-        car.powerUps.held = rolled;
+        // Deterministic: ALWAYS grant the exact clearly displayed power-up on this pad!
+        const picked = b.kind;
+        car.powerUps.held = picked;
         if (!car.isHuman) {
           car.powerUps.aiUseDelay = 1.6 + Math.random() * 2.6;
         }
 
-        const def = POWERUP_DEFS[rolled];
-        // Celebratory mystery-box shatter burst
+        const def = POWERUP_DEFS[picked];
+        // Celebratory color-matched pickup burst
         for (let k = 0; k < 14; k++) {
           const a = (k / 14) * Math.PI * 2;
           const spd = 32 + Math.random() * 58;
@@ -214,7 +191,7 @@ export function updatePowerUpBoxes(
 
         events.powerUpPicked.push({
           carId: car.id,
-          kind: rolled,
+          kind: picked,
           isHuman: car.isHuman && !car.isRemoteHuman,
         });
         break;

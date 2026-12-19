@@ -1,4 +1,4 @@
-import { arenaSignedDist } from '../tracks/ctfArenaBaker';
+import { arenaSignedDist } from '../tracks/trackBaker';
 import {
   BakedTrack,
   CarState,
@@ -114,27 +114,30 @@ export function computeAIInput(
     }
   }
 
-  const rivalBias = [0.015, 0.012, -0.008, -0.025][car.id % 4] ?? 0;
+  const rivalBias = [0.015, 0.01, -0.012, -0.03][car.id % 4] ?? 0;
   let paceFactor = car.aiSkill;
   let aheadOfHuman = false;
   let huntingHuman = false;
 
   if (humanProgress > -50) {
     const gap = car.totalProgress - (humanProgress + rivalBias);
-    if (gap > 0.035) {
+    // Ease catch-up on the final run to the checkered flag so clean driving is genuinely rewarded!
+    const lateFinalLap = humanProgress > 3.55;
+    if (gap > 0.05) {
       aheadOfHuman = true;
-      const ease = Math.min(0.16, (gap - 0.035) * 0.65);
-      paceFactor = Math.max(0.86, car.aiSkill * (1 - ease));
-    } else if (gap < -0.012) {
+      const ease = Math.min(0.12, (gap - 0.05) * 0.45);
+      paceFactor = Math.max(0.88, car.aiSkill * (1 - ease));
+    } else if (gap < -0.025 && !lateFinalLap) {
       huntingHuman = true;
-      const deficit = -gap - 0.012;
-      const boost = Math.min(0.62, 0.12 + deficit * 2.8);
-      paceFactor = Math.min(1.62, Math.max(car.aiSkill, 1.04) + boost);
+      const deficit = -gap - 0.025;
+      // Fair, competitive catch-up capped at +18% (no artificial rocket-ship rubber-banding!)
+      const boost = Math.min(0.18, 0.04 + deficit * 0.85);
+      paceFactor = Math.min(1.18, Math.max(car.aiSkill, 1.0) + boost);
     } else {
-      paceFactor = Math.max(car.aiSkill, 1.05);
+      paceFactor = Math.max(car.aiSkill, 1.01);
     }
   }
-  car.aiPaceMult += (paceFactor - car.aiPaceMult) * Math.min(1, 7 * dt);
+  car.aiPaceMult += (paceFactor - car.aiPaceMult) * Math.min(1, 5.5 * dt);
 
   // Subtle occasional human-like mistakes (only when comfortably ahead, never reckless wall-smashes)
   if (car.aiMistakeTimer > 0) {

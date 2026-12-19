@@ -1,4 +1,5 @@
 import { drawGoldenWrench, drawRescueHelicopter, drawTornado, SpriteAtlas } from '../art/spriteAtlas';
+import { POWERUP_DEFS } from '../config/powerups';
 import { SURFACES } from '../config/surfaces';
 import { ParticleSystem } from '../engine/particles';
 import { ProjectedHonk } from '../render3d/renderer3d';
@@ -92,7 +93,17 @@ export class GameRenderer {
     while (dAng < -Math.PI) dAng += Math.PI * 2;
     const rAngle = car.prevAngle + dAng * alpha;
 
-    const sprite = this.atlas.getCarFrame(car.liveryIndex, rAngle);
+    const liveryIdx =
+      car.teamColor === 'red'
+        ? 0
+        : car.teamColor === 'blue'
+          ? 1
+          : car.teamColor === 'yellow'
+            ? 2
+            : car.teamColor === 'green'
+              ? 3
+              : car.liveryIndex;
+    const sprite = this.atlas.getCarFrame(liveryIdx, rAngle);
     const scale = 1 + Math.min(0.45, rz / 38);
     const rollSquash = car.rollTimer > 0 ? Math.max(0.3, Math.abs(Math.cos(car.rollAngle))) : 1;
     const drawW = Math.round(sprite.width * scale * rollSquash);
@@ -108,6 +119,40 @@ export class GameRenderer {
       12,
       8,
     );
+
+    // Crisp tiny twin exhaust rocket flames in Retro 2D mode when boosting!
+    if ((car.boosting || car.powerUps.megaBoostTimer > 0) && car.respawnTimer <= 0) {
+      const cosA = Math.cos(rAngle);
+      const sinA = Math.sin(rAngle);
+      const rxPerp = -sinA;
+      const ryPerp = cosA;
+      const flameLen = (5.5 + Math.sin(time * 72 + car.id * 4) * 1.4) * scale;
+      const rearDist = 6.2 * scale;
+      ctx.save();
+      for (const side of [-2.0 * scale, 2.0 * scale]) {
+        const bx = rx - cosA * rearDist + rxPerp * side;
+        const by = ry - rz * 0.85 - sinA * rearDist + ryPerp * side;
+        const tipX = bx - cosA * flameLen;
+        const tipY = by - sinA * flameLen;
+        // Outer orange-red tapered rocket flame
+        ctx.fillStyle = '#ff5a14';
+        ctx.beginPath();
+        ctx.moveTo(bx + rxPerp * 1.3, by + ryPerp * 1.3);
+        ctx.lineTo(tipX, tipY);
+        ctx.lineTo(bx - rxPerp * 1.3, by - ryPerp * 1.3);
+        ctx.closePath();
+        ctx.fill();
+        // Inner hot blue-white core
+        ctx.fillStyle = '#e0f7ff';
+        ctx.beginPath();
+        ctx.moveTo(bx + rxPerp * 0.65, by + ryPerp * 0.65);
+        ctx.lineTo(bx - cosA * flameLen * 0.55, by - sinA * flameLen * 0.55);
+        ctx.lineTo(bx - rxPerp * 0.65, by - ryPerp * 0.65);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    }
 
     const drawX = Math.round(rx - drawW * 0.5);
     const drawY = Math.round(ry - drawH * 0.5 - rz * 0.85);
@@ -661,16 +706,25 @@ export class GameRenderer {
     }
     for (const b of state.powerUpBoxes) {
       if (!b.active) continue;
+      const def = POWERUP_DEFS[b.kind];
       const bx = Math.round(b.x);
-      const by = Math.round(b.y - Math.sin(b.spinPhase * 1.4) * 2);
-      ctx.fillStyle = '#38bdf8';
-      ctx.fillRect(bx - 4, by - 4, 8, 8);
-      ctx.strokeStyle = '#facc15';
-      ctx.lineWidth = 1;
-      ctx.strokeRect(bx - 4, by - 4, 8, 8);
+      const by = Math.round(b.y - Math.sin(b.spinPhase * 1.2) * 1.6);
+      ctx.save();
+      ctx.fillStyle = 'rgba(10, 15, 28, 0.9)';
+      ctx.beginPath();
+      ctx.arc(bx, by, 7.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = def.color;
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+      ctx.font = '9px "Apple Color Emoji", "Segoe UI Emoji", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(def.icon, bx, by + 0.5);
       ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 7px monospace';
-      ctx.fillText('?', bx - 2, by - 3);
+      ctx.font = 'bold 5px sans-serif';
+      ctx.fillText(def.shortName, bx, by + 11);
+      ctx.restore();
     }
     for (const hz of state.powerUpHazards) {
       const hx = Math.round(hz.x);

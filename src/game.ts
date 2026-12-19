@@ -6,32 +6,10 @@ import {
   LIVERY_COLOR_KEYS,
   LIVERY_COLOR_LABELS,
 } from './audio/voices';
+import { getCarClassSpec, getGridTeamColors, TEAM_COLOR_HEX, TEAM_COLOR_LABEL } from './config/carClasses';
 import { POWERUP_DEFS } from './config/powerups';
 import { SURFACES } from './config/surfaces';
-import { computeAIInput, computeCtfAIInput, computePartyAIInput } from './engine/ai';
-import {
-  createInitialCtfState,
-  emitFlagCaptureBurst,
-  sortCarsByCtfStanding,
-  stepCtfFlag,
-} from './engine/ctf';
-import {
-  DRAG_IDLE_RPM,
-  DRAG_MAX_RPM,
-  stepDragRace,
-  stepDragStaging,
-  triggerDragLaunch,
-} from './engine/dragRace';
-import {
-  ARCADE_MODES,
-  createInitialPartyState,
-  isPartyModeKind,
-  modeUsesArena,
-  PartyNotification,
-  sortCarsByPartyStanding,
-  stepPartyMode,
-  triggerDroneStrike,
-} from './engine/partyModes';
+import { computeAIInput } from './engine/ai';
 import { ParticleSystem } from './engine/particles';
 import {
   createEmptyEvents,
@@ -63,9 +41,8 @@ import { CarTelemetryPacket, NetControlMessage, RaceSlotAssignment } from './net
 import { RaceHUD } from './render/raceHud';
 import { GameRenderer, RenderContextState } from './render/renderer';
 import { SpectatorHUD } from './render/spectatorHud';
+import { RALLY_CAR_CATALOG } from './render3d/carModelLoader';
 import { Renderer3D, SpectatorDroneInput } from './render3d/renderer3d';
-import { bakeCtfArena } from './tracks/ctfArenaBaker';
-import { CTF_ARENAS, DRAG_STRIP_ARENA, SOCCER_ARENA } from './tracks/ctfArenaDefinitions';
 import { bakeTrack } from './tracks/trackBaker';
 import { TRACKS } from './tracks/trackDefinitions';
 import {
@@ -78,15 +55,12 @@ import {
   createFreshDamage,
   createFreshPowerUps,
   createFreshSuspension,
-  CTF_TARGET_FLAGS,
   CtfFlagState,
   FIXED_DT,
   GameMode,
   GamePhase,
   GhostSample,
-  InputState,
   OnlineMatchMode,
-  PartyModeKind,
   PartyModeState,
   PlayerCount,
   PowerUpBox,
@@ -129,10 +103,16 @@ interface TitleModeOption {
   category: 'rally' | 'arcade';
 }
 
+const SVG_TROPHY = `<svg class="ui-svg-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>`;
+const SVG_FLAG = `<svg class="ui-svg-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" x2="4" y1="22" y2="15"/></svg>`;
+const SVG_TIMER = `<svg class="ui-svg-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="10" x2="14" y1="2" y2="2"/><line x1="12" x2="15" y1="14" y2="11"/><circle cx="12" cy="14" r="8"/></svg>`;
+const SVG_VOL_ON = `<svg class="ui-svg-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`;
+const SVG_VOL_OFF = `<svg class="ui-svg-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="22" x2="16" y1="9" y2="15"/><line x1="16" x2="22" y1="9" y2="15"/></svg>`;
+
 const TITLE_MODES: TitleModeOption[] = [
   {
     id: 'championship',
-    icon: '🏆',
+    icon: SVG_TROPHY,
     name: 'Championship',
     shortName: 'Championship',
     desc: '16-stage world tour · Earn wrenches & buy Service Park upgrades',
@@ -141,7 +121,7 @@ const TITLE_MODES: TitleModeOption[] = [
   },
   {
     id: 'single',
-    icon: '🏁',
+    icon: SVG_FLAG,
     name: 'Single Stage',
     shortName: 'Single Race',
     desc: '4-lap rally race with power-ups & directional damage',
@@ -150,22 +130,13 @@ const TITLE_MODES: TitleModeOption[] = [
   },
   {
     id: 'timetrial',
-    icon: '⏱️',
+    icon: SVG_TIMER,
     name: 'Time Trial',
     shortName: 'Time Trial',
     desc: 'Solo hot-lapping · Chase your best-lap ghost car',
     mapKind: 'stage',
     category: 'rally',
   },
-  ...ARCADE_MODES.map((m) => ({
-    id: m.id as TitleGameMode,
-    icon: m.icon,
-    name: m.name,
-    shortName: m.shortName,
-    desc: m.desc,
-    mapKind: (m.mapKind === 'arena' || m.mapKind === 'soccer' || m.mapKind === 'drag' ? m.mapKind : 'stage') as TitleModeOption['mapKind'],
-    category: 'arcade' as const,
-  })),
 ];
 
 const UPGRADE_META: Array<{ key: UpgradeKey; label: string; desc: string }> = [
@@ -174,6 +145,16 @@ const UPGRADE_META: Array<{ key: UpgradeKey; label: string; desc: string }> = [
   { key: 'turbo', label: 'TURBO ACCEL', desc: 'Explosive hairpin exits & quicker crash recovery' },
   { key: 'topSpeed', label: 'TOP SPEED', desc: 'Higher straightaway velocity on tarmac & gravel' },
 ];
+
+type StageMedal = 'gold' | 'silver' | 'bronze' | null;
+
+function computeStageMedal(bestSec: number | null | undefined, parLapSec: number): StageMedal {
+  if (bestSec === null || bestSec === undefined || !Number.isFinite(bestSec)) return null;
+  if (bestSec <= parLapSec) return 'gold';
+  if (bestSec <= parLapSec * 1.1) return 'silver';
+  if (bestSec <= parLapSec * 1.24) return 'bronze';
+  return null;
+}
 
 function padStage(num: number): string {
   return String(num).padStart(2, '0');
@@ -230,10 +211,7 @@ export class RallyGame {
   private lastLapDelta: number | null = null;
   private dragSoloGhost = false;
   private dragGhostRecord: DragGhostRecord | null = null;
-  private currentDragRunX: number[] = [];
   private prevDragBestBeforeRun: DragGhostRecord | null = null;
-  private lastDragDelta: number | null = null;
-  private lastDragWasPb = false;
   private lapToast: { text: string; good: boolean; timer: number } | null = null;
   private sportsBanner: SportsCalloutBanner | null = null;
   private broadcastFeed: BroadcastFeedItem[] = [];
@@ -259,12 +237,13 @@ export class RallyGame {
   private playerCount: PlayerCount = 1;
   private selectedStageIdx = 0;
   private selectedCtfArenaIdx = 0;
+  private selectedRallyCarIdx = 0;
+  private itemsEnabled = false; // Default: Pure Rally (Arcade Items opt-in!)
   private selectedTitleMode: TitleGameMode = 'championship';
   private onlineGameMode: OnlineMatchMode = 'race';
   private ctfFlag: CtfFlagState | null = null;
   private ctfMatchOver = false;
   private partyState: PartyModeState | null = null;
-  private lastPartySyncMs = 0;
   private currentStageIdx = 0;
   private shopPlayerSlot: 0 | 1 = 0;
 
@@ -295,10 +274,23 @@ export class RallyGame {
     this.overlay = overlay;
     this.renderer = new GameRenderer(canvas);
     this.renderer3d = new Renderer3D(glCanvas);
+    try {
+      const savedCar = Number(localStorage.getItem('srs_rally_car_idx'));
+      if (Number.isInteger(savedCar) && savedCar >= 0 && savedCar < RALLY_CAR_CATALOG.length) {
+        this.selectedRallyCarIdx = savedCar;
+      }
+      const savedItems = localStorage.getItem('srs_items_enabled');
+      if (savedItems === '1') this.itemsEnabled = true;
+    } catch {
+      // Ignore storage errors in private browsing
+    }
+    this.renderer3d.setSelectedRallyCar(this.selectedRallyCarIdx);
     this.raceHud = new RaceHUD();
     this.spectatorHud = new SpectatorHUD();
     this.particles = new ParticleSystem();
     this.sound = new SoundEngine();
+    const initSpec = getCarClassSpec(this.selectedRallyCarIdx);
+    this.sound.setEngineVoice(initSpec.audioPitch, initSpec.turboFlutter);
     this.input = new InputManager((code) => this.handleGlobalKey(code));
 
     // Spectator Drone mouse drag, double-click Free-Look pointer lock, and scroll altitude!
@@ -561,15 +553,6 @@ export class RallyGame {
     }
   }
 
-  private saveDragGhost(record: DragGhostRecord): void {
-    this.dragGhostRecord = record;
-    try {
-      localStorage.setItem(DRAG_GHOST_KEY, JSON.stringify(record));
-    } catch {
-      // ignore quota errors
-    }
-  }
-
   private getBakedTrack(stageIdx: number): BakedTrack {
     const def = TRACKS[stageIdx % TRACKS.length];
     const cached = this.trackCache.get(def.id);
@@ -579,46 +562,16 @@ export class RallyGame {
     return baked;
   }
 
-  private getBakedCtfArena(arenaIdx: number): BakedTrack {
-    const def = CTF_ARENAS[((arenaIdx % CTF_ARENAS.length) + CTF_ARENAS.length) % CTF_ARENAS.length];
-    const cached = this.trackCache.get(def.id);
-    if (cached) return cached;
-    const baked = bakeCtfArena(def);
-    this.trackCache.set(def.id, baked);
-    return baked;
-  }
-
-  private getBakedSoccerArena(): BakedTrack {
-    const cached = this.trackCache.get(SOCCER_ARENA.id);
-    if (cached) return cached;
-    const baked = bakeCtfArena(SOCCER_ARENA);
-    this.trackCache.set(SOCCER_ARENA.id, baked);
-    return baked;
-  }
-
-  private getBakedDragStrip(): BakedTrack {
-    const cached = this.trackCache.get(DRAG_STRIP_ARENA.id);
-    if (cached) return cached;
-    const baked = bakeCtfArena(DRAG_STRIP_ARENA);
-    this.trackCache.set(DRAG_STRIP_ARENA.id, baked);
-    return baked;
-  }
-
-  private isCtfActive(): boolean {
-    return this.mode === 'ctf' || (this.mode === 'online' && this.onlineGameMode === 'ctf');
-  }
-
-  private getActivePartyKind(): PartyModeKind | null {
-    if (isPartyModeKind(this.mode)) return this.mode;
-    if (this.mode === 'online' && isPartyModeKind(this.onlineGameMode)) return this.onlineGameMode;
-    return null;
+  private isItemsActive(attractMode = false): boolean {
+    if (!attractMode && this.mode === 'timetrial') return false;
+    if (this.mode === 'online' || this.phase === 'online_lobby') {
+      return Boolean(this.net.getSettings().itemsEnabled);
+    }
+    return this.itemsEnabled;
   }
 
   private isDroneBossActive(): boolean {
-    if (this.phase !== 'racing') return false;
-    if (this.getActivePartyKind() !== 'drone_hunt') return false;
-    if (this.mode === 'drone_hunt') return true;
-    return this.mode === 'online' && this.net.isHost();
+    return false;
   }
 
   private getTitleModeMeta(mode: TitleGameMode = this.selectedTitleMode): TitleModeOption {
@@ -637,18 +590,6 @@ export class RallyGame {
     return this.selectedStageIdx;
   }
 
-  private getPreviewMode(): OnlineMatchMode {
-    if (this.phase === 'title') {
-      return this.getTitleOnlineEquivalent(this.selectedTitleMode);
-    }
-    if (this.phase === 'online_lobby') {
-      return this.net.status === 'connected' || this.net.status === 'connecting'
-        ? (this.net.getSettings().gameMode ?? 'race')
-        : this.getTitleOnlineEquivalent(this.selectedTitleMode);
-    }
-    return 'race';
-  }
-
   private createFreshCars(attractMode: boolean, solo = false): CarState[] {
     const aiSkills = [0.98, 0.97, 0.93, 0.89];
     const indices = solo ? [0] : [0, 1, 2, 3];
@@ -656,13 +597,22 @@ export class RallyGame {
       const liv = LIVERIES[i];
       const isHuman = !attractMode && (i === 0 || (!solo && i === 1 && this.playerCount === 2));
       const slot: 0 | 1 | null = isHuman ? (i as 0 | 1) : null;
+      const clsIdx = (this.selectedRallyCarIdx + i) % RALLY_CAR_CATALOG.length;
+      const gridColors = getGridTeamColors(this.selectedRallyCarIdx);
+      const tCol = gridColors[i % 4];
+      const tLabel = TEAM_COLOR_LABEL[tCol];
+      const tHex = TEAM_COLOR_HEX[tCol];
       return {
         id: i,
-        name: isHuman ? (i === 0 ? 'P1 RED' : 'P2 BLUE') : `CPU ${liv.name}`,
+        name: isHuman
+          ? (i === 0 ? `P1 ${tLabel.toUpperCase()}` : `P2 ${tLabel.toUpperCase()}`)
+          : `CPU ${tLabel.toUpperCase()}`,
+        carClassIdx: clsIdx,
+        teamColor: tCol,
         isHuman,
         playerSlot: slot,
         liveryIndex: i,
-        primaryColor: liv.hex,
+        primaryColor: tHex,
         accentColor: liv.accentHex,
 
         x: 0,
@@ -845,37 +795,13 @@ export class RallyGame {
     });
   }
 
-  private setupStage(stageIdx: number, attractMode = false, forceMode?: OnlineMatchMode | boolean): void {
-    let activeMode: OnlineMatchMode;
-    if (typeof forceMode === 'string') {
-      activeMode = forceMode;
-    } else if (typeof forceMode === 'boolean') {
-      activeMode = forceMode ? 'ctf' : 'race';
-    } else if (attractMode) {
-      activeMode = this.getPreviewMode();
-    } else if (this.mode === 'online') {
-      activeMode = this.onlineGameMode;
-    } else if (this.mode === 'ctf' || isPartyModeKind(this.mode)) {
-      activeMode = this.mode;
-    } else {
-      activeMode = 'race';
-    }
-
+  private setupStage(stageIdx: number, attractMode = false, _forceMode?: OnlineMatchMode | boolean): void {
     this.currentStageIdx = stageIdx;
-    if (activeMode === 'drag_race') {
-      this.track = this.getBakedDragStrip();
-    } else if (activeMode === 'soccer') {
-      this.track = this.getBakedSoccerArena();
-    } else if (modeUsesArena(activeMode)) {
-      this.track = this.getBakedCtfArena(stageIdx);
-    } else {
-      this.track = this.getBakedTrack(stageIdx);
-    }
+    this.track = this.getBakedTrack(stageIdx);
     this.ctfMatchOver = false;
     this.wipedOutDrone = false;
-    this.ctfFlag = activeMode === 'ctf' ? createInitialCtfState(this.track) : null;
+    this.ctfFlag = null;
     this.partyState = null;
-    this.lastPartySyncMs = 0;
     this.particles.reset(this.track.def.weather);
     this.raceTime = 0;
     this.finishCounter = 0;
@@ -908,23 +834,9 @@ export class RallyGame {
     }
 
     this.placeCarsOnStartingGrid(this.track);
-    // Initialize Party Mode state right after cars are placed on the grid!
-    const initPartyMode = typeof forceMode === 'string'
-      ? (isPartyModeKind(forceMode) ? forceMode : null)
-      : attractMode
-        ? (isPartyModeKind(this.getPreviewMode()) ? (this.getPreviewMode() as PartyModeKind) : null)
-        : this.getActivePartyKind();
-    this.partyState = initPartyMode ? createInitialPartyState(initPartyMode, this.track, this.cars) : null;
-    if (this.partyState?.kind === 'drag_race') {
-      this.partyState.dragSoloGhost = !attractMode && this.mode === 'drag_race' && this.dragSoloGhost;
-      this.currentDragRunX = [];
-      this.lastDragDelta = null;
-      this.lastDragWasPb = false;
-      this.prevDragBestBeforeRun = this.dragGhostRecord ? { ...this.dragGhostRecord } : null;
-    }
 
     const isTimeTrial = !attractMode && this.mode === 'timetrial';
-    const skipPickups = isTimeTrial || activeMode === 'drag_race';
+    const skipPickups = isTimeTrial;
     this.wrenches = skipPickups
       ? []
       : this.track.wrenchSpots.map((spot, i) => ({
@@ -935,7 +847,8 @@ export class RallyGame {
         respawnTimer: 0,
         spinPhase: i * 1.6,
       }));
-    this.powerUpBoxes = skipPickups ? [] : spawnPowerUpBoxesForTrack(this.track);
+    this.powerUpBoxes =
+      skipPickups || !this.isItemsActive(attractMode) ? [] : spawnPowerUpBoxesForTrack(this.track);
     this.powerUpHazards = [];
     this.prevPowerUpBtn = [false, false];
 
@@ -1096,13 +1009,8 @@ export class RallyGame {
     this.copyLinkLabel = 'Copy Invite Link';
     this.pendingSpectateJoin = asSpectator;
     this.setUrlRoomParam(cleanCode);
-    const initialMode: OnlineMatchMode = this.getTitleOnlineEquivalent();
-    const initialStage =
-      initialMode === 'soccer' || initialMode === 'drag_race'
-        ? 0
-        : modeUsesArena(initialMode)
-          ? this.selectedCtfArenaIdx
-          : this.selectedStageIdx;
+    const initialMode: OnlineMatchMode = 'race';
+    const initialStage = this.selectedStageIdx;
     await this.net.connectRoom(cleanCode, this.driverName, {
       isCreate,
       isPublic: isCreate ? this.lobbyIsPublic : true,
@@ -1149,6 +1057,7 @@ export class RallyGame {
       stageIdx: settings.stageIdx,
       aiFill: settings.aiFill,
       gameMode,
+      itemsEnabled: Boolean(settings.itemsEnabled),
       slots,
     };
     this.net.sendControl(msg);
@@ -1199,15 +1108,21 @@ export class RallyGame {
       if (isSelf) {
         this.onlineLocalSlot = idx;
       }
+      const rigSlot = s.livery % 4;
+      const clsIdx = (this.selectedRallyCarIdx + rigSlot) % RALLY_CAR_CATALOG.length;
+      const gridColors = getGridTeamColors(this.selectedRallyCarIdx);
+      const tCol = gridColors[rigSlot];
       return {
         id: idx,
         name: s.name,
+        carClassIdx: clsIdx,
+        teamColor: tCol,
         isHuman: s.peerId !== null,
         isRemoteHuman: isRemote,
         netPeerId: s.peerId,
         playerSlot: isSelf ? 0 : null,
         liveryIndex: s.livery % LIVERIES.length,
-        primaryColor: liv.hex,
+        primaryColor: TEAM_COLOR_HEX[tCol],
         accentColor: liv.accentHex,
 
         x: 0,
@@ -1342,90 +1257,7 @@ export class RallyGame {
   private handleNetControl(msg: NetControlMessage, _fromPeerId: string): void {
     if (msg.type === 'race_start') {
       if (this.phase === 'online_lobby' || this.phase === 'stage_results') {
-        this.launchOnlineRace(msg.raceId, msg.stageIdx, msg.slots, false, msg.gameMode ?? 'race');
-      }
-      return;
-    }
-
-    if (msg.type === 'ctf_flag_state' && msg.raceId === this.onlineRaceId) {
-      if (!this.ctfFlag) {
-        this.ctfFlag = createInitialCtfState(this.track);
-      }
-      const prevX = this.ctfFlag.x;
-      const prevY = this.ctfFlag.y;
-      const isNewCapture = msg.scorerSlot !== undefined && msg.flagSeq > this.ctfFlag.seq;
-      this.ctfFlag.seq = msg.flagSeq;
-      this.ctfFlag.x = msg.x;
-      this.ctfFlag.y = msg.y;
-      this.ctfFlag.timeRemaining = msg.timeRemaining;
-      this.ctfFlag.suddenDeath = Boolean(msg.suddenDeath);
-      this.ctfFlag.active = !msg.matchOver;
-      for (let i = 0; i < this.cars.length && i < msg.scores.length; i++) {
-        this.cars[i].flagScore = msg.scores[i];
-        this.cars[i].totalProgress = msg.scores[i];
-      }
-      if (isNewCapture && msg.scorerSlot !== undefined) {
-        const scorer = this.cars[msg.scorerSlot];
-        this.ctfFlag.spawnPulse = 1.0;
-        if (scorer) {
-          emitFlagCaptureBurst(this.particles, prevX, prevY, scorer.primaryColor);
-          this.handleCtfCaptureFeedback(scorer, Boolean(msg.matchOver), false);
-        }
-      }
-      if (msg.matchOver) {
-        this.ctfMatchOver = true;
-      }
-      return;
-    }
-
-    if (msg.type === 'party_sync' && msg.raceId === this.onlineRaceId && this.partyState) {
-      const ps = this.partyState;
-      ps.timeRemaining = msg.timeRemaining;
-      ps.suddenDeath = msg.suddenDeath;
-      ps.matchOver = msg.matchOver;
-      ps.winnerLabel = msg.winnerLabel;
-      ps.winnerColor = msg.winnerColor;
-      ps.bombCarrierId = msg.bombCarrierId;
-      ps.bombTimer = msg.bombTimer;
-      ps.derbyRingRadius = msg.derbyRingRadius;
-      ps.knockoutTimer = msg.knockoutTimer;
-      ps.kothX = msg.kothX;
-      ps.kothY = msg.kothY;
-      ps.kothOwnerId = msg.kothOwnerId;
-      ps.kothContested = msg.kothContested;
-      ps.soccerScore = [msg.soccerScore[0], msg.soccerScore[1]];
-      if (msg.soccerBall && ps.soccerBall) {
-        ps.soccerBall.x = msg.soccerBall.x;
-        ps.soccerBall.y = msg.soccerBall.y;
-        ps.soccerBall.z = msg.soccerBall.z;
-        ps.soccerBall.vx = msg.soccerBall.vx;
-        ps.soccerBall.vy = msg.soccerBall.vy;
-        ps.soccerBall.vz = msg.soccerBall.vz;
-      }
-      for (let i = 0; i < this.cars.length && i < msg.cars.length; i++) {
-        this.cars[i].eliminated = msg.cars[i].eliminated;
-        this.cars[i].lives = msg.cars[i].lives;
-        this.cars[i].modeScore = msg.cars[i].modeScore;
-        this.cars[i].infected = msg.cars[i].infected;
-      }
-      return;
-    }
-
-    if (msg.type === 'drone_strike' && msg.raceId === this.onlineRaceId && this.partyState) {
-      const ev = createEmptyEvents();
-      const res = triggerDroneStrike(
-        this.partyState,
-        msg.strikeIdx,
-        msg.x,
-        msg.y,
-        this.cars,
-        this.powerUpHazards,
-        this.particles,
-        ev,
-      );
-      if (res.fired) {
-        this.sound.playPowerUpActivate(msg.strikeIdx === 0 ? 'mine' : msg.strikeIdx === 1 ? 'oil_drop' : msg.strikeIdx === 2 ? 'ice_freeze' : 'emp_shock');
-        this.pushBroadcastFeed('🛸', `Drone Boss: ${res.label}`, res.color, 'danger', 3.4);
+        this.launchOnlineRace(msg.raceId, msg.stageIdx, msg.slots, false, 'race');
       }
       return;
     }
@@ -1523,17 +1355,9 @@ export class RallyGame {
     // Sync live 3D lobby preview if Host switched mode or stage/arena!
     if (this.net.status === 'connected') {
       const s = this.net.getSettings();
-      const gm: OnlineMatchMode = s.gameMode ?? 'race';
-      const wantId =
-        gm === 'drag_race'
-          ? DRAG_STRIP_ARENA.id
-          : gm === 'soccer'
-            ? SOCCER_ARENA.id
-            : modeUsesArena(gm)
-              ? CTF_ARENAS[s.stageIdx % CTF_ARENAS.length]?.id
-              : TRACKS[s.stageIdx % TRACKS.length]?.id;
+      const wantId = TRACKS[s.stageIdx % TRACKS.length]?.id;
       if (wantId && this.track?.def.id !== wantId) {
-        this.setupStage(s.stageIdx, true, gm);
+        this.setupStage(s.stageIdx, true, 'race');
       }
     }
     // Never blow away an actively focused text input while the user is typing their name or room code
@@ -1680,13 +1504,13 @@ export class RallyGame {
       soccerScore: [ps.soccerScore[0], ps.soccerScore[1]],
       soccerBall: ps.soccerBall
         ? {
-            x: ps.soccerBall.x,
-            y: ps.soccerBall.y,
-            z: ps.soccerBall.z,
-            vx: ps.soccerBall.vx,
-            vy: ps.soccerBall.vy,
-            vz: ps.soccerBall.vz,
-          }
+          x: ps.soccerBall.x,
+          y: ps.soccerBall.y,
+          z: ps.soccerBall.z,
+          vx: ps.soccerBall.vx,
+          vy: ps.soccerBall.vy,
+          vz: ps.soccerBall.vz,
+        }
         : null,
       cars: this.cars.map((c) => ({
         eliminated: c.eliminated,
@@ -1697,51 +1521,8 @@ export class RallyGame {
     });
   }
 
-  private fireDroneBossStrike(strikeIdx: 0 | 1 | 2 | 3): void {
-    if (!this.isDroneBossActive() || !this.partyState) return;
-    const tel = this.renderer3d.getSpectatorTelemetry();
-    const ev = createEmptyEvents();
-    const res = triggerDroneStrike(
-      this.partyState,
-      strikeIdx,
-      tel.x,
-      tel.z,
-      this.cars,
-      this.powerUpHazards,
-      this.particles,
-      ev,
-    );
-    if (!res.fired) return;
-    this.sound.playPowerUpActivate(
-      strikeIdx === 0 ? 'mine' : strikeIdx === 1 ? 'oil_drop' : strikeIdx === 2 ? 'ice_freeze' : 'emp_shock',
-    );
-    this.shakeAmount = Math.max(this.shakeAmount, strikeIdx === 3 ? 4.2 : 2.2);
-    this.pushBroadcastFeed('🛸', res.label, res.color, 'hit', 3.2);
-    if (this.mode === 'online') {
-      this.net.sendControl({
-        type: 'drone_strike',
-        raceId: this.onlineRaceId,
-        strikeIdx,
-        x: tel.x,
-        y: tel.z,
-      });
-    }
-  }
-
-  private applyPartyNotifications(notifs: PartyNotification[]): void {
-    for (const n of notifs) {
-      if (n.sound === 'boom') this.sound.playCrash();
-      else if (n.sound === 'score') this.sound.playLap(true);
-      else if (n.sound === 'beep') this.sound.playCountdown(false);
-      else if (n.sound === 'tag') this.sound.playWrench();
-
-      if (n.headline) {
-        this.showSportsBanner(n.eyebrow, n.headline, n.subline, n.icon, n.color, n.tone, 2.3);
-      }
-      if (n.feedText) {
-        this.pushBroadcastFeed(n.icon, n.feedText, n.color, n.tone === 'hype' ? 'hit' : n.tone, 4.6);
-      }
-    }
+  private fireDroneBossStrike(_strikeIdx: 0 | 1 | 2 | 3): void {
+    // Removed with party modes
   }
 
   private handleGlobalKey(code: string): void {
@@ -1751,29 +1532,15 @@ export class RallyGame {
         return;
       }
       if (code === 'ArrowRight' || code === 'KeyD') {
-        const previewMode = this.getTitleOnlineEquivalent();
-        const kind = this.getTitleModeMeta().mapKind;
-        if (kind === 'arena') {
-          this.selectedCtfArenaIdx = (this.selectedCtfArenaIdx + 1) % CTF_ARENAS.length;
-          this.setupStage(this.selectedCtfArenaIdx, true, previewMode);
-        } else if (kind === 'stage') {
-          this.selectedStageIdx = (this.selectedStageIdx + 1) % TRACKS.length;
-          this.setupStage(this.selectedStageIdx, true, previewMode);
-        }
+        this.selectedStageIdx = (this.selectedStageIdx + 1) % TRACKS.length;
+        this.setupStage(this.selectedStageIdx, true, 'race');
         this.renderer3d.startDroneFlyover(false);
         this.renderOverlay();
         return;
       }
       if (code === 'ArrowLeft' || code === 'KeyA') {
-        const previewMode = this.getTitleOnlineEquivalent();
-        const kind = this.getTitleModeMeta().mapKind;
-        if (kind === 'arena') {
-          this.selectedCtfArenaIdx = (this.selectedCtfArenaIdx - 1 + CTF_ARENAS.length) % CTF_ARENAS.length;
-          this.setupStage(this.selectedCtfArenaIdx, true, previewMode);
-        } else if (kind === 'stage') {
-          this.selectedStageIdx = (this.selectedStageIdx - 1 + TRACKS.length) % TRACKS.length;
-          this.setupStage(this.selectedStageIdx, true, previewMode);
-        }
+        this.selectedStageIdx = (this.selectedStageIdx - 1 + TRACKS.length) % TRACKS.length;
+        this.setupStage(this.selectedStageIdx, true, 'race');
         this.renderer3d.startDroneFlyover(false);
         this.renderOverlay();
         return;
@@ -1914,18 +1681,13 @@ export class RallyGame {
       this.net.updateRoomSettings({ inRace: false, activeSlots: undefined });
     }
 
-    // Rank all 4 cars (by Party Mode rules / CTF flags / Rally Race finish time)
-    const activeParty = this.getActivePartyKind();
-    const ranked = activeParty
-      ? sortCarsByPartyStanding(activeParty, this.cars, this.partyState)
-      : this.isCtfActive()
-        ? sortCarsByCtfStanding(this.cars)
-        : [...this.cars].sort((a, b) => {
-            if (a.finished && b.finished) return a.finishTime - b.finishTime;
-            if (a.finished) return -1;
-            if (b.finished) return 1;
-            return b.totalProgress - a.totalProgress;
-          });
+    // Rank all 4 cars by finish time / lap progress
+    const ranked = [...this.cars].sort((a, b) => {
+      if (a.finished && b.finished) return a.finishTime - b.finishTime;
+      if (a.finished) return -1;
+      if (b.finished) return 1;
+      return b.totalProgress - a.totalProgress;
+    });
 
     ranked.forEach((car, idx) => {
       car.finishOrder = idx + 1;
@@ -2010,6 +1772,21 @@ export class RallyGame {
   }
 
   private getCarColorMeta(car: CarState): { key: CarColorKey; label: string; hex: string } {
+    if (car.teamColor) {
+      return {
+        key: car.teamColor,
+        label: TEAM_COLOR_LABEL[car.teamColor],
+        hex: TEAM_COLOR_HEX[car.teamColor],
+      };
+    }
+    if (car.carClassIdx !== undefined) {
+      const cls = getCarClassSpec(car.carClassIdx);
+      return {
+        key: cls.voiceColor,
+        label: cls.colorLabel,
+        hex: cls.colorHex,
+      };
+    }
     const idx = ((car.liveryIndex % LIVERY_COLOR_KEYS.length) + LIVERY_COLOR_KEYS.length) % LIVERY_COLOR_KEYS.length;
     const key = LIVERY_COLOR_KEYS[idx];
     return {
@@ -2505,70 +2282,6 @@ export class RallyGame {
     }
   }
 
-  private handleCtfCaptureFeedback(scorer: CarState, matchOver: boolean, isLocalHostSync: boolean): void {
-    const col = this.getCarColorMeta(scorer);
-    const isLocal = this.isLocalPlayerCar(scorer.id);
-    const target = this.ctfFlag?.targetScore ?? CTF_TARGET_FLAGS;
-    const isMatchPoint = !matchOver && scorer.flagScore === target - 1;
-
-    this.sound.playLap(matchOver || isLocal);
-    if (isLocal) {
-      this.shakeAmount = Math.max(this.shakeAmount, 3.8);
-    }
-
-    if (matchOver) {
-      this.sound.playAnnouncer('final_lap');
-      this.showSportsBanner(
-        'CAPTURE THE FLAG · VICTORY!',
-        `${col.label.toUpperCase()} CAR WINS!`,
-        `${scorer.name} wins with ${scorer.flagScore} flags!`,
-        '🏆',
-        col.hex,
-        'hype',
-        3.6,
-      );
-      this.pushBroadcastFeed('🏆', `${scorer.name} wins Capture the Flag (${scorer.flagScore} flags)!`, col.hex, 'hit', 5.5);
-    } else if (isMatchPoint) {
-      this.sound.playAnnouncer('final_lap');
-      this.showSportsBanner(
-        'MATCH POINT · 1 FLAG TO WIN!',
-        `${col.label.toUpperCase()} ON MATCH POINT!`,
-        `${scorer.name} has ${scorer.flagScore}/${target} flags — stop them!`,
-        '🔥',
-        col.hex,
-        isLocal ? 'hype' : 'danger',
-        2.6,
-      );
-      this.pushBroadcastFeed('🔥', `${scorer.name} captured Flag #${scorer.flagScore} — MATCH POINT!`, col.hex, isLocal ? 'hit' : 'danger', 5.0);
-    } else {
-      this.showSportsBanner(
-        `FLAG CAPTURED · ${scorer.flagScore} / ${target}`,
-        isLocal ? 'FLAG CAPTURED!' : `${col.label.toUpperCase()} CAR SCORES!`,
-        isLocal ? `+35% Turbo Refill! Chase the next beacon!` : `${scorer.name} snagged the flag (${scorer.flagScore}/${target})!`,
-        '🚩',
-        col.hex,
-        isLocal ? 'hit' : 'deploy',
-        2.15,
-      );
-      this.pushBroadcastFeed(
-        '🚩',
-        `${scorer.name} captured a flag (${scorer.flagScore}/${target})!`,
-        col.hex,
-        isLocal ? 'hit' : 'info',
-        4.4,
-      );
-    }
-
-    if (!isLocal) {
-      this.setCarCombatBadge(scorer, `🚩 ${scorer.flagScore}/${target}`, col.hex, 2.2);
-    }
-
-    // Reshuffle Mystery Power-Up Boxes every 2 captures so arenas stay fresh & chaotic!
-    if (isLocalHostSync && !matchOver && this.ctfFlag && this.ctfFlag.seq % 2 === 1) {
-      randomizePowerUpBoxesForNewLap(this.powerUpBoxes, this.track, this.cars);
-    }
-  }
-
   private stepSimulation(dt: number): void {
     this.simTime += dt;
     this.shakeAmount = Math.max(0, this.shakeAmount - dt * 14);
@@ -2583,56 +2296,13 @@ export class RallyGame {
     }
 
     if (this.phase === 'title' || this.phase === 'online_lobby') {
-      // Live AI attract-mode race behind the menu / online lobby!
-      if (this.partyState?.kind === 'drag_race') {
-        if (this.partyState.dragStaging) {
-          // Give AI drag racers realistic varied staging RPMs before launching!
-          if (this.partyState.dragCars) {
-            for (const dc of this.partyState.dragCars) {
-              dc.rpm = dc.aiLaunchRpm;
-            }
-          }
-          triggerDragLaunch(this.partyState, this.cars, this.particles);
-          this.postFinishTimer = 0;
-        }
-        stepDragRace(this.partyState, this.track, this.cars, [], [], this.particles, this.simTime, dt, true);
-        if (this.partyState.matchOver) {
-          this.postFinishTimer += dt;
-          if (this.postFinishTimer >= 1.2) {
-            this.postFinishTimer = 0;
-            this.placeCarsOnStartingGrid(this.track);
-            this.partyState = createInitialPartyState('drag_race', this.track, this.cars);
-          }
-        }
-        this.particles.update(dt);
-        return;
-      }
+      // Live AI attract-mode rally race behind the menu / online lobby!
       const events = createEmptyEvents();
       const attractSpeed = this.cameraMode === 'chase3d' ? 1.16 : 1.12;
       const attractAccel = 0.96;
       for (const car of this.cars) {
-        const aiIn = this.partyState
-          ? computePartyAIInput(car, this.cars, this.track, this.partyState, this.wrenches, this.powerUpBoxes, dt, attractSpeed, this.tornado)
-          : this.track.isArena && this.ctfFlag
-            ? computeCtfAIInput(car, this.cars, this.track, this.ctfFlag, this.wrenches, this.powerUpBoxes, dt, attractSpeed, this.tornado)
-            : computeAIInput(car, this.cars, this.track, this.wrenches, dt, undefined, attractSpeed, this.tornado);
+        const aiIn = computeAIInput(car, this.cars, this.track, this.wrenches, dt, undefined, attractSpeed, this.tornado);
         stepCarPhysics(car, aiIn, this.track, this.particles, dt, this.simTime, events, false, attractSpeed, attractAccel, this.debris);
-      }
-      if (this.partyState) {
-        const pAttract = stepPartyMode(this.partyState, this.track, this.cars, this.particles, events, dt, true);
-        if (pAttract.matchEnded) {
-          this.placeCarsOnStartingGrid(this.track);
-          this.partyState = createInitialPartyState(this.partyState.kind, this.track, this.cars);
-        }
-      } else if (this.track.isArena && this.ctfFlag) {
-        const ctfAttract = stepCtfFlag(this.ctfFlag, this.track, this.cars, this.particles, dt, true);
-        if (ctfAttract.matchEnded) {
-          for (const c of this.cars) {
-            c.flagScore = 0;
-            c.totalProgress = 0;
-          }
-          this.ctfFlag = createInitialCtfState(this.track);
-        }
       }
       resolveCarCollisions(this.cars, this.track, this.particles, events, this.debris);
       updateTrackProps(this.props, this.cars, this.particles, dt, events);
@@ -2658,7 +2328,7 @@ export class RallyGame {
       this.particles.update(dt);
       if (this.phaseTimer <= 0) {
         this.phase = 'countdown';
-        this.phaseTimer = this.partyState?.kind === 'drag_race' ? 2.95 : 2.6;
+        this.phaseTimer = 2.6;
         this.lastCountdownShown = -1;
         this.renderOverlay();
       }
@@ -2668,52 +2338,12 @@ export class RallyGame {
     if (this.phase === 'countdown') {
       this.phaseTimer -= dt;
       this.particles.update(dt);
-      const isDrag = this.partyState?.kind === 'drag_race';
-      const stepDur = isDrag ? 0.95 : 0.8;
+      const stepDur = 0.8;
 
-      if (isDrag && this.partyState) {
-        const isOnline = this.mode === 'online';
-        const emptyIn: InputState = {
-          left: false,
-          right: false,
-          up: false,
-          down: false,
-          handbrake: false,
-          boost: false,
-          powerUp: false,
-        };
-        const dragInputs: InputState[] = this.cars.map((car) => {
-          if (car.isHuman && !car.isRemoteHuman && car.playerSlot !== null) {
-            const slotIdx = car.playerSlot as 0 | 1;
-            const pIn = this.input.getPlayerInput(slotIdx, isOnline ? 1 : this.playerCount);
-            this.prevPowerUpBtn[slotIdx] = pIn.powerUp;
-            return pIn;
-          }
-          return emptyIn;
-        });
-        stepDragStaging(this.partyState, this.cars, dragInputs, this.particles, dt);
-
-        const p1Car = this.cars.find((c) => c.playerSlot === 0);
-        const p1Dc = p1Car && this.partyState.dragCars ? this.partyState.dragCars[p1Car.id] : undefined;
-        if (p1Car && p1Dc) {
-          const rpmNorm = Math.max(0, (p1Dc.rpm - DRAG_IDLE_RPM) / (DRAG_MAX_RPM - DRAG_IDLE_RPM));
-          this.sound.updateDrivingAudio(
-            true,
-            rpmNorm * 185,
-            0,
-            SurfaceType.Tarmac,
-            false,
-            false,
-            Boolean(dragInputs[p1Car.id]?.up),
-            true,
-          );
-        }
-      } else {
-        // Let the player rev the cammed Group-B rally engine right on the starting grid!
-        const p1In = this.input.getPlayerInput(0, this.mode === 'timetrial' ? 1 : this.playerCount);
-        const revSpd = p1In.up || p1In.boost ? 78 : 0;
-        this.sound.updateDrivingAudio(true, revSpd, 0, SurfaceType.Tarmac, false, p1In.boost, p1In.up || p1In.boost, true);
-      }
+      // Let the player rev the rally engine right on the starting grid!
+      const p1In = this.input.getPlayerInput(0, this.mode === 'timetrial' ? 1 : this.playerCount);
+      const revSpd = p1In.up || p1In.boost ? 78 : 0;
+      this.sound.updateDrivingAudio(true, revSpd, 0, SurfaceType.Tarmac, false, p1In.boost, p1In.up || p1In.boost, true);
 
       const val = Math.ceil(this.phaseTimer / stepDur);
       const clamped = Math.max(0, Math.min(3, val));
@@ -2725,32 +2355,6 @@ export class RallyGame {
       if (this.phaseTimer <= 0) {
         this.phase = 'racing';
         this.sound.playCountdown(true);
-        if (isDrag && this.partyState) {
-          const launchEvs = triggerDragLaunch(this.partyState, this.cars, this.particles);
-          for (const ev of launchEvs) {
-            if (ev.isHuman && this.isLocalPlayerCar(ev.carId)) {
-              this.sound.playDragShift(ev.quality, Boolean(ev.wheelspin));
-              if (ev.quality === 'perfect') {
-                this.shakeAmount = Math.max(this.shakeAmount, 3.6);
-              }
-              this.showSportsBanner(
-                'GREEN LIGHT LAUNCH',
-                ev.text,
-                ev.quality === 'perfect'
-                  ? 'Rocket traction off the line! Watch the green RPM window for [SPACE]!'
-                  : ev.wheelspin
-                    ? 'Too much RPM — tires spinning! Ease throttle into the green zone next time!'
-                    : ev.quality === 'early'
-                      ? 'RPM too low on launch — hold gas into the green sweet spot!'
-                      : 'Clean launch — hit [SPACE] inside the green RPM zone to shift!',
-                ev.quality === 'perfect' ? '⚡' : ev.wheelspin ? '💨' : '🚦',
-                ev.color,
-                ev.quality === 'perfect' ? 'hit' : ev.wheelspin || ev.quality === 'early' ? 'danger' : 'deploy',
-                2.0,
-              );
-            }
-          }
-        }
         this.renderOverlay();
       }
       return;
@@ -2777,212 +2381,32 @@ export class RallyGame {
       const isTimeTrial = this.mode === 'timetrial';
       const isOnline = this.mode === 'online';
       const isOnlineHost = isOnline && this.net.isHost();
-      const isCtf = this.isCtfActive() && Boolean(this.ctfFlag);
-      const isParty = Boolean(this.partyState);
-      const endlessCircuit =
-        isTimeTrial ||
-        this.partyState?.kind === 'knockout' ||
-        this.partyState?.kind === 'drift_king' ||
-        this.partyState?.kind === 'drone_hunt';
+      const isCtf = false;
+      const isParty = false;
+      const endlessCircuit = isTimeTrial;
       const speedScale = this.cameraMode === 'chase3d' ? 1.03 : 1.0;
       const accelScale = 0.96;
       const nowPerf = performance.now();
 
-      // Dedicated 4-Lane Quarter-Mile Drag Racing Contest simulation (Launch + 6-Speed Manual Shift!)
-      if (this.partyState?.kind === 'drag_race') {
-        const dragAuthoritative = !isOnline || isOnlineHost;
-        const emptyIn: InputState = {
-          left: false,
-          right: false,
-          up: false,
-          down: false,
-          handbrake: false,
-          boost: false,
-          powerUp: false,
-        };
-        const dragInputs: InputState[] = [];
-        const shiftPressed: boolean[] = [];
-
-        for (let i = 0; i < this.cars.length; i++) {
-          const car = this.cars[i];
-          if (isOnline && (car.isRemoteHuman || (!car.isHuman && !isOnlineHost))) {
-            this.interpolator.applyToCar(car, i, nowPerf, dt, this.track, this.particles);
-            dragInputs.push(emptyIn);
-            shiftPressed.push(false);
-          } else if (car.isHuman && !car.isRemoteHuman && car.playerSlot !== null) {
-            const slotIdx = car.playerSlot as 0 | 1;
-            const pIn = this.input.getPlayerInput(slotIdx, isOnline ? 1 : this.playerCount);
-            const firedShift = pIn.powerUp && !this.prevPowerUpBtn[slotIdx];
-            this.prevPowerUpBtn[slotIdx] = pIn.powerUp;
-            dragInputs.push(pIn);
-            shiftPressed.push(firedShift);
-          } else {
-            dragInputs.push(emptyIn);
-            shiftPressed.push(false);
-          }
-        }
-
-        const wasMatchOver = this.partyState.matchOver;
-        const dragRes = stepDragRace(
-          this.partyState,
-          this.track,
-          this.cars,
-          dragInputs,
-          shiftPressed,
-          this.particles,
-          this.raceTime,
-          dt,
-          dragAuthoritative,
-        );
-
-        // Record P1's quarter-mile trajectory so any new Personal Best becomes your 3D/2D Drag Ghost!
-        const p1TrackCar = this.cars.find((c) => c.playerSlot === 0);
-        if (p1TrackCar && !p1TrackCar.finished && this.currentDragRunX.length < 1800) {
-          this.currentDragRunX.push(Math.round(p1TrackCar.x * 10) / 10);
-        }
-
-        for (const ev of dragRes.shifts) {
-          if (ev.isHuman && this.isLocalPlayerCar(ev.carId)) {
-            this.sound.playDragShift(ev.quality, Boolean(ev.wheelspin));
-            if (ev.quality === 'perfect') {
-              this.shakeAmount = Math.max(this.shakeAmount, 2.5);
-            }
-          }
-        }
-
-        for (const finId of dragRes.finishedCarIds) {
-          const fc = this.cars[finId];
-          const dc = this.partyState.dragCars?.[finId];
-          if (fc && dc) {
-            const runEt = dc.etTime ?? this.raceTime;
-            if (fc.playerSlot === 0) {
-              const prevBestEt = this.prevDragBestBeforeRun?.et ?? null;
-              this.lastDragDelta = prevBestEt !== null ? runEt - prevBestEt : null;
-              const isPb = prevBestEt === null || runEt < prevBestEt - 0.005;
-              this.lastDragWasPb = isPb;
-              if (isPb && this.currentDragRunX.length > 20) {
-                this.currentDragRunX.push(Math.round(fc.x * 10) / 10);
-                this.saveDragGhost({
-                  et: runEt,
-                  trapSpeedKmh: dc.trapSpeedKmh,
-                  launchRating: dc.launchRating || 'GOOD',
-                  perfectShifts: dc.perfectShifts,
-                  samples: [...this.currentDragRunX],
-                });
-              }
-            }
-            if (this.isLocalPlayerCar(finId) || this.isSpectatingRace()) {
-              this.sound.playLap(true);
-            }
-            this.pushBroadcastFeed(
-              '🏁',
-              `${fc.name} crossed 402m in ${runEt.toFixed(2)}s (${dc.trapSpeedKmh} km/h)!`,
-              fc.primaryColor,
-              this.isLocalPlayerCar(finId) ? 'hit' : 'info',
-              4.6,
-            );
-          }
-        }
-
-        if (!wasMatchOver && this.partyState.matchOver) {
-          const isSoloGhost = Boolean(this.partyState.dragSoloGhost);
-          const deltaStr =
-            this.lastDragDelta !== null
-              ? ` (${this.lastDragDelta <= 0 ? '-' : '+'}${Math.abs(this.lastDragDelta).toFixed(2)}s vs Ghost PB)`
-              : '';
-          this.showSportsBanner(
-            isSoloGhost
-              ? this.lastDragWasPb
-                ? '👻 NEW PERSONAL BEST GHOST SAVED!'
-                : '👻 SOLO GHOST RUN COMPLETE'
-              : 'QUARTER-MILE COMPLETE!',
-            isSoloGhost && this.lastDragWasPb
-              ? `NEW PB! ${(this.dragGhostRecord?.et ?? this.raceTime).toFixed(2)}s!`
-              : this.partyState.winnerLabel || 'DRAG CONTEST COMPLETE!',
-            isSoloGhost ? `${this.track.def.name}${deltaStr}` : this.track.def.name,
-            isSoloGhost ? '👻' : '🏆',
-            isSoloGhost && this.lastDragWasPb ? '#2ee59d' : (this.partyState.winnerColor || '#facc15'),
-            'hype',
-            3.2,
-          );
-        }
-
-        this.particles.update(dt);
-
-        if (isOnline && nowPerf - this.lastNetSendMs >= 50) {
-          this.lastNetSendMs = nowPerf;
-          const simMs = this.raceTime * 1000;
-          if (this.onlineLocalSlot >= 0) {
-            const localCar = this.cars[this.onlineLocalSlot];
-            if (localCar) {
-              this.net.sendCarTelemetry(localCar, this.onlineLocalSlot, simMs);
-            }
-          }
-          if (isOnlineHost) {
-            for (let i = 0; i < this.cars.length; i++) {
-              if (!this.cars[i].isHuman) {
-                this.net.sendCarTelemetry(this.cars[i], i, simMs);
-              }
-            }
-          }
-        }
-
-        if (isOnline && isOnlineHost && (this.partyState.matchOver || nowPerf - this.lastPartySyncMs >= 160)) {
-          this.lastPartySyncMs = nowPerf;
-          this.broadcastPartySync();
-        }
-
-        // Continuous Boxer-4 engine audio tracking live Drag RPM & wheelspin screech!
-        if (!this.isSpectatingRace()) {
-          const p1 = this.cars.find((c) => c.playerSlot === 0);
-          const p1Dc = p1 && this.partyState.dragCars ? this.partyState.dragCars[p1.id] : undefined;
-          if (p1 && p1Dc) {
-            const rpmNorm = Math.max(0, (p1Dc.rpm - DRAG_IDLE_RPM) / (DRAG_MAX_RPM - DRAG_IDLE_RPM));
-            this.sound.updateDrivingAudio(
-              true,
-              rpmNorm * 195,
-              p1Dc.wheelspinTimer > 0 ? 0.92 : 0,
-              SurfaceType.Tarmac,
-              false,
-              p1.boosting || p1Dc.surgeTimer > 0.2,
-              p1.suspension.throttleActive,
-              true,
-            );
-          }
-        }
-
-        if (this.partyState.matchOver) {
-          this.postFinishTimer += dt;
-          if (this.postFinishTimer >= 1.8) {
-            this.finishStage();
-          }
-        }
-        return;
-      }
-
       const getAiInput = (c: CarState) =>
-        this.partyState
-          ? computePartyAIInput(c, this.cars, this.track, this.partyState, this.wrenches, this.powerUpBoxes, dt, speedScale, this.tornado)
-          : isCtf && this.ctfFlag
-            ? computeCtfAIInput(c, this.cars, this.track, this.ctfFlag, this.wrenches, this.powerUpBoxes, dt, speedScale, this.tornado)
-            : computeAIInput(c, this.cars, this.track, this.wrenches, dt, events, speedScale, this.tornado);
+        computeAIInput(c, this.cars, this.track, this.wrenches, dt, events, speedScale, this.tornado);
 
       for (let i = 0; i < this.cars.length; i++) {
         const car = this.cars[i];
         if (isOnline) {
           if (car.playerSlot === 0) {
             const pIn = this.input.getPlayerInput(0, 1);
-            if (!car.finished && !this.ctfMatchOver && pIn.powerUp && !this.prevPowerUpBtn[0] && car.powerUps.held) {
+            if (!car.finished && pIn.powerUp && !this.prevPowerUpBtn[0] && car.powerUps.held) {
               const fired = activateCarPowerUp(car, this.cars, this.powerUpHazards, this.particles, events);
               if (fired) {
                 this.net.sendControl({ type: 'powerup_use', slot: i, kind: fired });
               }
             }
             this.prevPowerUpBtn[0] = pIn.powerUp;
-            const ctrl = !car.finished && !this.ctfMatchOver ? pIn : getAiInput(car);
+            const ctrl = !car.finished ? pIn : getAiInput(car);
             stepCarPhysics(car, ctrl, this.track, this.particles, dt, this.raceTime, events, endlessCircuit, speedScale, accelScale, this.debris);
           } else if (!car.isHuman && isOnlineHost) {
-            if (car.powerUps.held && !car.finished && !this.ctfMatchOver) {
+            if (car.powerUps.held && !car.finished) {
               car.powerUps.aiUseDelay -= dt;
               if (car.powerUps.aiUseDelay <= 0) {
                 const fired = activateCarPowerUp(car, this.cars, this.powerUpHazards, this.particles, events);
@@ -2994,11 +2418,10 @@ export class RallyGame {
             const aiIn = getAiInput(car);
             stepCarPhysics(car, aiIn, this.track, this.particles, dt, this.raceTime, events, endlessCircuit, speedScale, accelScale, this.debris);
           } else {
-            // Remote human friend (or AI car owned by Host): smoothly interpolate 20Hz WebRTC snapshots!
             this.interpolator.applyToCar(car, i, nowPerf, dt, this.track, this.particles);
           }
         } else {
-          if (car.isHuman && !car.finished && !this.ctfMatchOver && !car.eliminated && car.playerSlot !== null) {
+          if (car.isHuman && !car.finished && !car.eliminated && car.playerSlot !== null) {
             const slotIdx = car.playerSlot as 0 | 1;
             const pIn = this.input.getPlayerInput(slotIdx, isTimeTrial ? 1 : this.playerCount);
             if (pIn.powerUp && !this.prevPowerUpBtn[slotIdx] && car.powerUps.held) {
@@ -3007,7 +2430,7 @@ export class RallyGame {
             this.prevPowerUpBtn[slotIdx] = pIn.powerUp;
             stepCarPhysics(car, pIn, this.track, this.particles, dt, this.raceTime, events, endlessCircuit, speedScale, accelScale, this.debris);
           } else {
-            if (!isTimeTrial && car.powerUps.held && !car.finished && !this.ctfMatchOver && !car.eliminated) {
+            if (!isTimeTrial && car.powerUps.held && !car.finished && !car.eliminated) {
               car.powerUps.aiUseDelay -= dt;
               if (car.powerUps.aiUseDelay <= 0) {
                 activateCarPowerUp(car, this.cars, this.powerUpHazards, this.particles, events);
@@ -3021,7 +2444,6 @@ export class RallyGame {
 
       if (isTimeTrial && this.cars[0]) {
         const p1 = this.cars[0];
-        // Record ghost frame for current lap (capped at ~120s per lap)
         if (this.currentLapGhost.length < 7200) {
           this.currentLapGhost.push({
             x: p1.x,
@@ -3040,82 +2462,6 @@ export class RallyGame {
       updatePowerUpBoxes(this.powerUpBoxes, this.cars, this.track, this.particles, dt, events);
       updatePowerUpHazards(this.powerUpHazards, this.cars, this.track, this.particles, dt, events);
       updateTornado(this.tornado, this.track, this.cars, this.particles, dt, events);
-
-      // Step Capture the Flag capture collisions, scoring, sudden death & Host sync!
-      if (isCtf && this.ctfFlag && !this.ctfMatchOver) {
-        const ctfAuthoritative = !isOnline || isOnlineHost;
-        const ctfRes = stepCtfFlag(this.ctfFlag, this.track, this.cars, this.particles, dt, ctfAuthoritative);
-        if (ctfRes.enteredSuddenDeath) {
-          this.sound.playAnnouncer('final_lap');
-          this.showSportsBanner(
-            'TIME EXPIRED · TIED FOR 1ST',
-            'SUDDEN DEATH!',
-            'Next car to capture the flag wins the match!',
-            '⚡',
-            '#ff5252',
-            'danger',
-            3.2,
-          );
-          this.pushBroadcastFeed('⚡', 'SUDDEN DEATH! Next flag wins!', '#ff5252', 'danger', 5.0);
-        }
-        if (ctfRes.capturedBy) {
-          this.handleCtfCaptureFeedback(ctfRes.capturedBy, ctfRes.matchEnded, true);
-        } else if (ctfRes.matchEnded) {
-          const winner = this.cars[ctfRes.winnerId] ?? sortCarsByCtfStanding(this.cars)[0];
-          if (winner) {
-            this.handleCtfCaptureFeedback(winner, true, true);
-          }
-        }
-        if (ctfRes.matchEnded) {
-          this.ctfMatchOver = true;
-        }
-        if (
-          isOnline &&
-          isOnlineHost &&
-          (ctfRes.capturedBy || ctfRes.enteredSuddenDeath || ctfRes.matchEnded)
-        ) {
-          this.net.sendControl({
-            type: 'ctf_flag_state',
-            raceId: this.onlineRaceId,
-            flagSeq: this.ctfFlag.seq,
-            x: this.ctfFlag.x,
-            y: this.ctfFlag.y,
-            scores: this.cars.map((c) => c.flagScore),
-            timeRemaining: this.ctfFlag.timeRemaining,
-            scorerSlot: ctfRes.capturedBy ? ctfRes.capturedBy.id : undefined,
-            suddenDeath: this.ctfFlag.suddenDeath,
-            matchOver: ctfRes.matchEnded,
-          });
-        }
-      }
-
-      // Step Party & Arcade Modes (Bomb Tag, Derby, Knockout, KOTH, Drift King, Infection, Soccer, Drone Hunt!)
-      if (isParty && this.partyState) {
-        const partyAuth = !isOnline || isOnlineHost;
-        const pRes = stepPartyMode(this.partyState, this.track, this.cars, this.particles, events, dt, partyAuth);
-        if (pRes.notifications.length > 0) {
-          this.applyPartyNotifications(pRes.notifications);
-        }
-        if (pRes.matchEnded) {
-          this.showSportsBanner(
-            'MATCH COMPLETE!',
-            this.partyState.winnerLabel || 'VICTORY!',
-            this.track.def.name,
-            '🏆',
-            this.partyState.winnerColor || '#facc15',
-            'hype',
-            3.4,
-          );
-        }
-        if (isOnline && isOnlineHost) {
-          const periodicInterval = this.partyState.kind === 'soccer' ? 85 : 220;
-          if (pRes.needsSync || nowPerf - this.lastPartySyncMs >= periodicInterval) {
-            this.lastPartySyncMs = nowPerf;
-            this.broadcastPartySync();
-          }
-        }
-      }
-
       this.particles.update(dt);
 
       if (events.screenShake > 0) {
@@ -3261,23 +2607,32 @@ export class RallyGame {
           this.saveBestLap(trackId, lap.lapTime);
           this.sound.playLap(lap.finished || (isTimeTrial && (prevBest === null || lap.lapTime < prevBest)));
           if (!isTimeTrial && !lap.finished) {
-            randomizePowerUpBoxesForNewLap(this.powerUpBoxes, this.track, this.cars);
+            const itemsOn = this.isItemsActive();
+            if (itemsOn) {
+              randomizePowerUpBoxesForNewLap(this.powerUpBoxes, this.track, this.cars);
+            }
             if (lap.lap === TOTAL_LAPS) {
               this.sound.playAnnouncer('final_lap');
               if (!announcedRecord) {
                 this.showSportsBanner(
-                  'WHITE FLAG · LAP 3 OF 3',
+                  `WHITE FLAG · LAP ${TOTAL_LAPS} OF ${TOTAL_LAPS}`,
                   'FINAL LAP!',
-                  'Mystery Boxes reshuffled to new random locations!',
+                  itemsOn ? 'Power-up pads recharged — push for the finish!' : 'One lap to go — push for the checkered flag!',
                   '🏁',
                   '#facc15',
                   'hype',
                   2.6,
                 );
               }
-              this.pushBroadcastFeed('🏁', 'FINAL LAP! Mystery Boxes reshuffled!', '#facc15', 'info', 4.6);
+              this.pushBroadcastFeed('🏁', `FINAL LAP (${TOTAL_LAPS}/${TOTAL_LAPS})!`, '#facc15', 'info', 4.6);
             } else {
-              this.pushBroadcastFeed('🎁', `Lap ${lap.lap} — Mystery Boxes reshuffled!`, '#38bdf8', 'info', 3.6);
+              this.pushBroadcastFeed(
+                '🏁',
+                itemsOn ? `Lap ${lap.lap} of ${TOTAL_LAPS} — power-up pads recharged` : `Lap ${lap.lap} of ${TOTAL_LAPS}`,
+                '#38bdf8',
+                'info',
+                3.2,
+              );
             }
           }
         } else if (!isTimeTrial) {
@@ -3287,7 +2642,7 @@ export class RallyGame {
             randomizePowerUpBoxesForNewLap(this.powerUpBoxes, this.track, this.cars);
             if (lap.lap === TOTAL_LAPS) {
               this.sound.playAnnouncer('final_lap');
-              this.pushBroadcastFeed('🏁', 'FINAL LAP! Mystery Boxes reshuffled!', '#facc15', 'info', 4.6);
+              this.pushBroadcastFeed('🏁', `FINAL LAP (${TOTAL_LAPS}/${TOTAL_LAPS})!`, '#facc15', 'info', 4.6);
             }
           }
         }
@@ -3359,7 +2714,7 @@ export class RallyGame {
             p1.driftIntensity,
             p1.currentSurface,
             p1.z > 0.8,
-            p1.boosting,
+            p1.boosting || p1.powerUps.megaBoostTimer > 0,
             p1.suspension.throttleActive,
             p1.suspension.rearGrounded,
           );
@@ -3702,7 +3057,7 @@ export class RallyGame {
           this.sound.muted,
           {
             onCycleCamera: () => this.cycleCameraMode(),
-            onNextTimeTrialStage: () => {},
+            onNextTimeTrialStage: () => { },
             onToggleRtx: () => this.toggleRtxMode(),
             onToggleMute: () => {
               this.sound.toggleMute();
@@ -3736,30 +3091,14 @@ export class RallyGame {
     if (this.phase === 'stage_intro') {
       el.classList.remove('interactive', 'title-backdrop', 'drone-backdrop');
       el.onclick = null;
-      const isCtf = this.isCtfActive();
-      const activeParty = this.getActivePartyKind();
-      const partyMeta = activeParty ? ARCADE_MODES.find((m) => m.id === activeParty) : null;
-      const isSoloDrag = Boolean(this.partyState?.dragSoloGhost);
-      const prefix = isSoloDrag
-        ? `👻 Solo Drag Ghost · 402m Quarter-Mile`
-        : partyMeta
-          ? `${partyMeta.icon} ${partyMeta.name}`
-          : isCtf
-            ? `🚩 Capture the Flag · Arena ${padStage(this.currentStageIdx + 1)} / ${padStage(CTF_ARENAS.length)}`
-            : this.mode === 'timetrial'
-              ? 'Time Trial · Solo Practice'
-              : `Stage ${padStage(this.currentStageIdx + 1)} / ${padStage(TRACKS.length)}`;
-      const subText = isSoloDrag
-        ? this.prevDragBestBeforeRun
-          ? `Chase your ${this.prevDragBestBeforeRun.et.toFixed(2)}s (${this.prevDragBestBeforeRun.trapSpeedKmh} km/h) Personal Best Ghost in Lane 2!`
-          : 'Solo Quarter-Mile Run · Set your Personal Best to record your Ghost Car!'
-        : partyMeta
-          ? partyMeta.desc
-          : isCtf
-            ? `First to ${CTF_TARGET_FLAGS} Flags (2:30 Clock) · Dodge Obstacles & Ram Rivals!`
-            : this.mode === 'timetrial'
-              ? 'Unlimited Laps · Best-Lap Ghost Active'
-              : this.track.def.subtitle;
+      const prefix =
+        this.mode === 'timetrial'
+          ? 'Time Trial · Solo Practice'
+          : `Stage ${padStage(this.currentStageIdx + 1)} / ${padStage(TRACKS.length)}`;
+      const subText =
+        this.mode === 'timetrial'
+          ? `Unlimited Laps · Best-Lap Ghost Active · Gold Par ${formatTime(this.track.def.parLapSec)}`
+          : this.track.def.subtitle;
       el.innerHTML = `
         <div class="banner-toast">
           <div class="banner-eyebrow">${prefix}</div>
@@ -3809,29 +3148,15 @@ export class RallyGame {
       };
       el.querySelector('#btn-drone-prev')?.addEventListener('click', (e) => {
         e.stopPropagation();
-        const previewMode = this.getTitleOnlineEquivalent();
-        const kind = this.getTitleModeMeta().mapKind;
-        if (kind === 'arena') {
-          this.selectedCtfArenaIdx = (this.selectedCtfArenaIdx - 1 + CTF_ARENAS.length) % CTF_ARENAS.length;
-          this.setupStage(this.selectedCtfArenaIdx, true, previewMode);
-        } else if (kind === 'stage') {
-          this.selectedStageIdx = (this.selectedStageIdx - 1 + TRACKS.length) % TRACKS.length;
-          this.setupStage(this.selectedStageIdx, true, previewMode);
-        }
+        this.selectedStageIdx = (this.selectedStageIdx - 1 + TRACKS.length) % TRACKS.length;
+        this.setupStage(this.selectedStageIdx, true, 'race');
         this.renderer3d.startDroneFlyover(false);
         this.renderOverlay();
       });
       el.querySelector('#btn-drone-next')?.addEventListener('click', (e) => {
         e.stopPropagation();
-        const previewMode = this.getTitleOnlineEquivalent();
-        const kind = this.getTitleModeMeta().mapKind;
-        if (kind === 'arena') {
-          this.selectedCtfArenaIdx = (this.selectedCtfArenaIdx + 1) % CTF_ARENAS.length;
-          this.setupStage(this.selectedCtfArenaIdx, true, previewMode);
-        } else if (kind === 'stage') {
-          this.selectedStageIdx = (this.selectedStageIdx + 1) % TRACKS.length;
-          this.setupStage(this.selectedStageIdx, true, previewMode);
-        }
+        this.selectedStageIdx = (this.selectedStageIdx + 1) % TRACKS.length;
+        this.setupStage(this.selectedStageIdx, true, 'race');
         this.renderer3d.startDroneFlyover(false);
         this.renderOverlay();
       });
@@ -3856,113 +3181,43 @@ export class RallyGame {
     if (this.phase === 'title') {
       el.classList.add('title-backdrop');
       const modeMeta = this.getTitleModeMeta();
-      const mapKind = modeMeta.mapKind;
       const curStage = TRACKS[this.selectedStageIdx] ?? TRACKS[0];
-      const curArena = CTF_ARENAS[this.selectedCtfArenaIdx] ?? CTF_ARENAS[0];
       const curBest = this.bestLaps[curStage.id] ?? null;
-      const dragPbText = this.dragGhostRecord
-        ? `${this.dragGhostRecord.et.toFixed(2)}s · ${this.dragGhostRecord.trapSpeedKmh} km/h`
-        : 'No PB Yet';
 
-      const rallyModeBtns = TITLE_MODES.filter((m) => m.category === 'rally')
-        .map(
-          (m) => `
-            <button class="unified-mode-btn ${m.id === this.selectedTitleMode ? 'selected' : ''}" data-title-mode="${m.id}" title="${m.desc}">
-              <span class="unified-mode-ico">${m.icon}</span>
-              <span class="unified-mode-lbl">${m.shortName}</span>
-            </button>
-          `,
-        )
-        .join('');
+      const rallyModeBtns = TITLE_MODES.map(
+        (m) => `
+          <button class="unified-mode-btn ${m.id === this.selectedTitleMode ? 'selected' : ''}" data-title-mode="${m.id}" title="${m.desc}">
+            <span class="unified-mode-ico">${m.icon}</span>
+            <span class="unified-mode-lbl">${m.shortName}</span>
+          </button>
+        `,
+      ).join('');
 
-      const arcadeModeBtns = TITLE_MODES.filter((m) => m.category === 'arcade')
-        .map(
-          (m) => `
-            <button class="unified-mode-btn ${m.id === this.selectedTitleMode ? 'selected' : ''}" data-title-mode="${m.id}" title="${m.desc}">
-              <span class="unified-mode-ico">${m.icon}</span>
-              <span class="unified-mode-lbl">${m.shortName}</span>
-            </button>
-          `,
-        )
-        .join('');
-
-      let step2Eyebrow = '';
-      let locationName = '';
-      let locationSub = '';
-      let locationBadgeHtml = '';
-      let locationSurfaces: SurfaceType[] = curStage.featuredSurfaces;
-      let locationPickerHtml = '';
-      let playCtaLabel = `Play ${modeMeta.shortName}`;
-
-      if (mapKind === 'drag') {
-        step2Eyebrow = `STEP 2 · LOCATION &amp; FORMAT`;
-        locationName = DRAG_STRIP_ARENA.name;
-        locationSub = this.dragSoloGhost
-          ? `Solo Quarter-Mile vs your cyan Personal Best Ghost in Lane 2`
-          : `4-Lane Quarter-Mile Shootout · Launch in green &amp; shift with [Space]`;
-        locationBadgeHtml = `<div class="stage-best-badge" title="Saved 1/4-Mile Personal Best"><span>PB</span>${dragPbText}</div>`;
-        locationSurfaces = DRAG_STRIP_ARENA.featuredSurfaces;
-        playCtaLabel = this.dragSoloGhost ? '👻 Race Ghost' : '🚦 Launch Drag';
-        locationPickerHtml = `
-          <div class="location-format-grid">
-            <button class="location-format-card ${!this.dragSoloGhost ? 'selected' : ''}" id="btn-drag-heat">
-              <div class="location-format-top"><span>🏎️</span><span>4-Car Quarter-Mile Heat</span></div>
-              <div class="location-format-desc">Thunder Mile Dragway · Battle 3 randomized rivals across 4 lanes</div>
-            </button>
-            <button class="location-format-card ${this.dragSoloGhost ? 'selected' : ''}" id="btn-drag-ghost">
-              <div class="location-format-top"><span>👻</span><span>Solo Ghost Mode</span></div>
-              <div class="location-format-desc">1-Player · Race door-to-door against your saved PB Ghost (${dragPbText})</div>
-            </button>
-          </div>
+      const isChamp = this.selectedTitleMode === 'championship';
+      const goldCount = TRACKS.filter((t) => computeStageMedal(this.bestLaps[t.id], t.parLapSec) === 'gold').length;
+      const step2Label = isChamp
+        ? `World Tour · ${goldCount}/${TRACKS.length} Gold`
+        : `Rally Stage · ${goldCount}/${TRACKS.length} Gold`;
+      const locationName = isChamp ? `Stage 01–${padStage(TRACKS.length)} · ${curStage.name}` : curStage.name;
+      const locationSub = curStage.subtitle;
+      const curMedal = computeStageMedal(curBest, curStage.parLapSec);
+      const medalTagHtml = curMedal
+        ? `<span class="medal-pill medal-${curMedal}">${curMedal.toUpperCase()}</span>`
+        : `<span class="medal-pill medal-target">GOLD ≤ ${formatTime(curStage.parLapSec)}</span>`;
+      const locationBadgeHtml = `<div class="stage-best-badge">${medalTagHtml}<span>BEST</span>${formatTime(curBest)}</div>`;
+      const locationSurfaces: SurfaceType[] = curStage.featuredSurfaces;
+      const playCtaLabel = isChamp ? 'Start World Tour' : `Start ${modeMeta.shortName}`;
+      const locationPickerHtml = `<div class="stage-selector-grid">${TRACKS.map((t, idx) => {
+        const m = computeStageMedal(this.bestLaps[t.id], t.parLapSec);
+        const dot = m ? `<span class="stage-medal-dot medal-${m}" title="${m.toUpperCase()} Medal (Gold ≤ ${formatTime(t.parLapSec)})"></span>` : '';
+        return `
+          <button class="stage-chip ${idx === this.selectedStageIdx ? 'selected' : ''}" data-stage="${idx}" title="Click to preview · Double-click to race (Gold ≤ ${formatTime(t.parLapSec)})">
+            <span class="stage-chip-num">${padStage(idx + 1)}</span>
+            <span class="stage-chip-name">${t.name}</span>
+            ${dot}
+          </button>
         `;
-      } else if (mapKind === 'soccer') {
-        step2Eyebrow = `STEP 2 · STADIUM LOCATION`;
-        locationName = SOCCER_ARENA.name;
-        locationSub = SOCCER_ARENA.subtitle;
-        locationBadgeHtml = `<div class="stage-best-badge"><span>2V2</span>FIRST TO 5</div>`;
-        locationSurfaces = SOCCER_ARENA.featuredSurfaces;
-        playCtaLabel = '⚽ Kick Off';
-        locationPickerHtml = `
-          <div class="location-format-grid single">
-            <button class="location-format-card selected" id="btn-soccer-stadium">
-              <div class="location-format-top"><span>⚽</span><span>${SOCCER_ARENA.name}</span></div>
-              <div class="location-format-desc">${SOCCER_ARENA.subtitle}</div>
-            </button>
-          </div>
-        `;
-      } else if (mapKind === 'arena') {
-        step2Eyebrow = `STEP 2 · CHOOSE 3D ARENA (${CTF_ARENAS.length})`;
-        locationName = curArena.name;
-        locationSub = curArena.subtitle;
-        locationBadgeHtml = `<div class="stage-best-badge"><span>ARENA</span>${padStage(this.selectedCtfArenaIdx + 1)}/${padStage(CTF_ARENAS.length)}</div>`;
-        locationSurfaces = curArena.featuredSurfaces;
-        locationPickerHtml = `<div class="stage-selector-grid">${CTF_ARENAS.map(
-          (a, idx) => `
-            <button class="stage-chip ${idx === this.selectedCtfArenaIdx ? 'selected' : ''}" data-ctf-arena="${idx}" title="Click to preview · Double-click to play">
-              <span class="stage-chip-num">${padStage(idx + 1)}</span>
-              <span class="stage-chip-name">${a.name}</span>
-            </button>
-          `,
-        ).join('')}</div>`;
-      } else {
-        const isChamp = this.selectedTitleMode === 'championship';
-        step2Eyebrow = isChamp
-          ? `STEP 2 · 16-STAGE WORLD TOUR (STARTS STAGE 01)`
-          : `STEP 2 · CHOOSE RALLY STAGE (${TRACKS.length})`;
-        locationName = isChamp ? `Stage 01–${padStage(TRACKS.length)} · Preview: ${curStage.name}` : curStage.name;
-        locationSub = curStage.subtitle;
-        locationBadgeHtml = `<div class="stage-best-badge"><span>BEST</span>${formatTime(curBest)}</div>`;
-        locationSurfaces = curStage.featuredSurfaces;
-        playCtaLabel = isChamp ? '🏆 Start Tour' : `Play ${modeMeta.shortName}`;
-        locationPickerHtml = `<div class="stage-selector-grid">${TRACKS.map(
-          (t, idx) => `
-            <button class="stage-chip ${idx === this.selectedStageIdx ? 'selected' : ''}" data-stage="${idx}" title="Click to preview · Double-click to play">
-              <span class="stage-chip-num">${padStage(idx + 1)}</span>
-              <span class="stage-chip-name">${t.name}</span>
-            </button>
-          `,
-        ).join('')}</div>`;
-      }
+      }).join('')}</div>`;
 
       el.innerHTML = `
         <div class="title-screen left-unified-layout">
@@ -3974,40 +3229,86 @@ export class RallyGame {
               </div>
 
               <section class="left-step-block">
-                <div class="step-section-head">
-                  <span class="step-badge">1</span>
-                  <span>Choose Game Type</span>
+                <div class="pro-section-head">
+                  <span class="pro-section-rule"></span>
+                  <span>Race Mode &amp; Ruleset</span>
                 </div>
-                <div class="unified-mode-groups">
-                  <div class="unified-group-label">Rally</div>
-                  <div class="unified-mode-grid three-col">${rallyModeBtns}</div>
-                  <div class="unified-group-label">Arcade &amp; Party (${ARCADE_MODES.length})</div>
-                  <div class="unified-mode-grid">${arcadeModeBtns}</div>
-                </div>
+                <div class="unified-mode-grid three-col">${rallyModeBtns}</div>
+                ${
+                  this.selectedTitleMode !== 'timetrial'
+                    ? `
+                    <div class="seg-control ruleset-seg" role="group" aria-label="Race Ruleset">
+                      <button class="seg-btn ${!this.itemsEnabled ? 'active' : ''}" id="btn-rule-pure" title="Clean authentic WRC rally racing — no sci-fi weapons or power-up pads">Pure Rally</button>
+                      <button class="seg-btn ${this.itemsEnabled ? 'active' : ''}" id="btn-rule-arcade" title="Enable 12 track power-up pads (rockets, shields, oil, cryo, turbo)">Arcade Items</button>
+                    </div>
+                  `
+                    : ''
+                }
               </section>
-
-              <div class="left-step-connector" aria-hidden="true">
-                <span class="left-step-connector-line"></span>
-                <span class="left-step-connector-arrow">&#8595;</span>
-                <span class="left-step-connector-line"></span>
-              </div>
 
               <section class="left-step-block">
                 <div class="step2-header-bar">
-                  <div class="step-section-head" style="margin:0;">
-                    <span class="step-badge">2</span>
-                    <span>${step2Eyebrow.replace('STEP 2 · ', '')}</span>
+                  <div class="pro-section-head" style="margin:0;">
+                    <span class="pro-section-rule"></span>
+                    <span>${step2Label}</span>
                   </div>
                   ${locationBadgeHtml}
                 </div>
 
                 <div class="left-location-summary">
-                  <div class="left-loc-title">${modeMeta.icon} ${locationName}</div>
-                  <div class="left-loc-sub">${modeMeta.desc} &middot; ${locationSub}</div>
-                  <div class="stage-tags" style="margin-top:4px;">${this.renderSurfacePills(locationSurfaces)}</div>
+                  <div class="left-loc-title">${locationName}</div>
+                  <div class="left-loc-sub">${locationSub}</div>
+                  <div class="stage-tags" style="margin-top:5px;">${this.renderSurfacePills(locationSurfaces)}</div>
                 </div>
 
                 ${locationPickerHtml}
+              </section>
+
+              <section class="left-step-block">
+                <div class="pro-section-head">
+                  <span class="pro-section-rule"></span>
+                  <span>Garage &middot; ${RALLY_CAR_CATALOG.length} Rally Cars</span>
+                </div>
+                <div class="rally-car-grid">
+                  ${RALLY_CAR_CATALOG.map(
+        (rc, idx) => `
+                    <button class="rally-car-chip ${idx === this.selectedRallyCarIdx ? 'selected' : ''}" data-rally-car="${idx}" title="${rc.desc}">
+                      <span class="rally-car-dot" style="background:${rc.badgeColor};"></span>
+                      <span class="rally-car-meta">
+                        <span class="rally-car-name">${rc.shortName}</span>
+                        <span class="rally-car-era">${rc.era}</span>
+                      </span>
+                    </button>
+                  `,
+      ).join('')}
+                </div>
+                ${(() => {
+                  const spec = getCarClassSpec(this.selectedRallyCarIdx);
+                  const rows: Array<[string, number]> = [
+                    ['SPD', spec.stats.speed],
+                    ['ACC', spec.stats.accel],
+                    ['GRIP', spec.stats.grip],
+                    ['OFF-RD', spec.stats.offroad],
+                  ];
+                  return `
+                    <div class="garage-spec-card">
+                      <div class="garage-spec-tagline">${spec.tagline}</div>
+                      <div class="garage-stat-grid">
+                        ${rows
+                          .map(
+                            ([lbl, val]) => `
+                          <div class="garage-stat-row">
+                            <span class="garage-stat-lbl">${lbl}</span>
+                            <span class="garage-stat-track"><span class="garage-stat-fill" style="width:${val}%;"></span></span>
+                            <span class="garage-stat-num">${val}</span>
+                          </div>
+                        `,
+                          )
+                          .join('')}
+                      </div>
+                    </div>
+                  `;
+                })()}
               </section>
             </div>
 
@@ -4017,7 +3318,7 @@ export class RallyGame {
                   <span>${playCtaLabel}</span>
                   <span class="nav-cta-arrow">&#8594;</span>
                 </button>
-                <button class="top-util-btn online-pill left-online-btn" id="btn-online" title="Online Multiplayer Lobby for all ${ARCADE_MODES.length + 1} modes">
+                <button class="top-util-btn online-pill left-online-btn" id="btn-online" title="Online Multiplayer Rally Lobby">
                   <span class="online-badge-dot"></span>Online
                 </button>
               </div>
@@ -4028,24 +3329,23 @@ export class RallyGame {
                   <button class="seg-btn ${this.playerCount === 2 ? 'active' : ''}" id="btn-2p">2P</button>
                 </div>
                 <button class="top-util-btn" style="flex:1; justify-content:center;" id="btn-title-cam" title="Switch Camera View (V)">${this.cameraLabel()}</button>
-                <button class="top-util-btn ${this.rtxEnabled ? 'rtx-active' : ''}" id="btn-title-rtx" title="Toggle Insane GPU Ray-Tracing Graphics (G)">${this.rtxEnabled ? '✨ RTX' : 'RTX'}</button>
-                <button class="top-util-btn ${this.sound.muted ? 'muted' : ''}" id="btn-title-mute" title="Toggle Audio (M)">${this.sound.muted ? '🔇' : '🔊'}</button>
+                <button class="top-util-btn ${this.rtxEnabled ? 'rtx-active' : ''}" id="btn-title-rtx" title="Toggle Ultra GPU Lighting &amp; Reflections (G)">${this.rtxEnabled ? 'RTX ON' : 'RTX'}</button>
+                <button class="top-util-btn ${this.sound.muted ? 'muted' : ''}" id="btn-title-mute" title="Toggle Audio (M)">${this.sound.muted ? SVG_VOL_OFF : SVG_VOL_ON}</button>
               </div>
 
               <div class="keycap-footer compact-keycaps">
-                ${
-                  this.playerCount === 1
-                    ? `
+                ${this.playerCount === 1
+          ? `
                       <span class="keycap-item"><kbd>WASD</kbd>/<kbd>&#8593;&#8595;&#8592;&#8594;</kbd> Drive</span>
-                      <span class="keycap-item"><kbd>Space</kbd> Item/Shift</span>
+                      <span class="keycap-item"><kbd>Space</kbd> Use Item</span>
                       <span class="keycap-item"><kbd>C</kbd> Drift</span>
                       <span class="keycap-item"><kbd>Shift</kbd> Turbo</span>
                     `
-                    : `
+          : `
                       <span class="keycap-item"><strong>P1</strong> <kbd>WASD</kbd> <kbd>Space</kbd> <kbd>C</kbd> <kbd>L-Shift</kbd></span>
                       <span class="keycap-item"><strong>P2</strong> <kbd>&#8593;&#8595;&#8592;&#8594;</kbd> <kbd>Enter</kbd> <kbd>R-Shift</kbd></span>
                     `
-                }
+        }
               </div>
             </div>
           </aside>
@@ -4059,13 +3359,8 @@ export class RallyGame {
 
       const launchSelectedGame = () => {
         const m = this.selectedTitleMode;
-        const kind = this.getTitleModeMeta(m).mapKind;
         if (m === 'championship') {
           this.startNewGame('championship', 0);
-        } else if (kind === 'drag' || kind === 'soccer') {
-          this.startNewGame(m, 0);
-        } else if (kind === 'arena') {
-          this.startNewGame(m, this.selectedCtfArenaIdx);
         } else {
           this.startNewGame(m, this.selectedStageIdx);
         }
@@ -4084,26 +3379,50 @@ export class RallyGame {
         });
       });
 
+      el.querySelectorAll<HTMLButtonElement>('[data-rally-car]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const idx = Number(btn.dataset.rallyCar);
+          if (!Number.isInteger(idx) || idx < 0 || idx >= RALLY_CAR_CATALOG.length) return;
+          this.selectedRallyCarIdx = idx;
+          try {
+            localStorage.setItem('srs_rally_car_idx', String(idx));
+          } catch {
+            // Ignore storage errors
+          }
+          const spec = getCarClassSpec(idx);
+          this.sound.setEngineVoice(spec.audioPitch, spec.turboFlutter);
+          const gridColors = getGridTeamColors(idx);
+          for (const c of this.cars) {
+            const clsIdx = (idx + c.id) % RALLY_CAR_CATALOG.length;
+            const tCol = gridColors[c.id % 4];
+            c.carClassIdx = clsIdx;
+            c.teamColor = tCol;
+            c.primaryColor = TEAM_COLOR_HEX[tCol];
+            if (!c.isHuman) c.name = `CPU ${TEAM_COLOR_LABEL[tCol].toUpperCase()}`;
+          }
+          this.renderer3d.setSelectedRallyCar(idx);
+          this.renderer3d.triggerDroneCarFlyby(0);
+          this.renderOverlay();
+        });
+      });
+
+      el.querySelector('#btn-rule-pure')?.addEventListener('click', () => {
+        if (!this.itemsEnabled) return;
+        this.itemsEnabled = false;
+        try { localStorage.setItem('srs_items_enabled', '0'); } catch { /* ignore */ }
+        this.setupStage(this.selectedStageIdx, true, 'race');
+        this.renderer3d.startDroneFlyover(false);
+        this.renderOverlay();
+      });
+      el.querySelector('#btn-rule-arcade')?.addEventListener('click', () => {
+        if (this.itemsEnabled) return;
+        this.itemsEnabled = true;
+        try { localStorage.setItem('srs_items_enabled', '1'); } catch { /* ignore */ }
+        this.setupStage(this.selectedStageIdx, true, 'race');
+        this.renderer3d.startDroneFlyover(false);
+        this.renderOverlay();
+      });
       el.querySelector('#btn-play-selected')?.addEventListener('click', () => {
-        launchSelectedGame();
-      });
-      el.querySelector('#btn-drag-heat')?.addEventListener('click', () => {
-        this.dragSoloGhost = false;
-        this.renderOverlay();
-      });
-      el.querySelector('#btn-drag-heat')?.addEventListener('dblclick', () => {
-        this.dragSoloGhost = false;
-        launchSelectedGame();
-      });
-      el.querySelector('#btn-drag-ghost')?.addEventListener('click', () => {
-        this.dragSoloGhost = true;
-        this.renderOverlay();
-      });
-      el.querySelector('#btn-drag-ghost')?.addEventListener('dblclick', () => {
-        this.dragSoloGhost = true;
-        launchSelectedGame();
-      });
-      el.querySelector('#btn-soccer-stadium')?.addEventListener('dblclick', () => {
         launchSelectedGame();
       });
       el.querySelector('#btn-1p')?.addEventListener('click', () => {
@@ -4153,20 +3472,6 @@ export class RallyGame {
           launchSelectedGame();
         });
       });
-      el.querySelectorAll<HTMLButtonElement>('.stage-chip[data-ctf-arena]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const idx = Number(btn.dataset.ctfArena ?? 0);
-          this.selectedCtfArenaIdx = idx;
-          this.setupStage(idx, true, this.getTitleOnlineEquivalent());
-          this.renderer3d.startDroneFlyover(false);
-          this.renderOverlay();
-        });
-        btn.addEventListener('dblclick', () => {
-          const idx = Number(btn.dataset.ctfArena ?? 0);
-          this.selectedCtfArenaIdx = idx;
-          launchSelectedGame();
-        });
-      });
       return;
     }
 
@@ -4178,68 +3483,12 @@ export class RallyGame {
     }
 
     if (this.phase === 'stage_results') {
-      const isCtf = this.isCtfActive();
-      const activeParty = this.getActivePartyKind();
-      const partyMeta = activeParty ? ARCADE_MODES.find((m) => m.id === activeParty) : null;
       const ranked = [...this.cars].sort((a, b) => a.finishOrder - b.finishOrder);
       const rows = ranked
         .map((c, idx) => {
           const ptsGain = STAGE_POINTS[idx] ?? 1;
           const wrGain = STAGE_BONUS_WRENCHES[idx] ?? 1;
           const pClass = idx === 0 ? 'p1' : idx === 1 ? 'p2' : idx === 2 ? 'p3' : '';
-          if (activeParty && this.partyState) {
-            let statHtml = '';
-            if (activeParty === 'bomb_tag') {
-              statHtml = c.eliminated ? '💥 Eliminated' : '<strong style="color:#4ade80;">🏆 Survivor</strong>';
-            } else if (activeParty === 'derby') {
-              statHtml = c.eliminated ? '💥 Wrecked' : `<strong style="color:#fb923c;">${'❤️'.repeat(c.lives)} (${c.modeScore} dmg)</strong>`;
-            } else if (activeParty === 'knockout') {
-              statHtml = c.eliminated ? '⚡ Knocked Out' : `<strong style="color:#4ade80;">🏆 Winner · Lap ${c.lap}</strong>`;
-            } else if (activeParty === 'koth') {
-              statHtml = `<strong style="color:#38bdf8;">👑 ${Math.floor(c.modeScore)} / ${this.partyState.kothTargetScore}</strong>`;
-            } else if (activeParty === 'drift_king') {
-              statHtml = `<strong style="color:#f97316;">🔥 ${c.modeScore.toLocaleString()} pts</strong>`;
-            } else if (activeParty === 'infection') {
-              statHtml = c.infected ? `🦠 Infected (${Math.round(c.modeScore)} pts)` : '<strong style="color:#38bdf8;">🛡️ Survived!</strong>';
-            } else if (activeParty === 'soccer') {
-              const tLabel = c.team === 0 ? '🔴 Red Team' : '🔵 Blue Team';
-              statHtml = `${tLabel} · ⚽ ${c.modeScore} goals`;
-            } else if (activeParty === 'drag_race') {
-              const dc = this.partyState.dragCars?.[c.id];
-              const etStr = dc?.etTime ? `${dc.etTime.toFixed(2)}s` : `${(c.finishTime || this.raceTime).toFixed(2)}s`;
-              const trapStr = dc?.trapSpeedKmh ? `${dc.trapSpeedKmh} km/h` : '-- km/h';
-              const launchStr = dc?.launchRating || 'GOOD';
-              const perfStr = dc ? `${dc.perfectShifts}/${Math.max(5, dc.totalShifts)}⚡` : '0/5⚡';
-              return `
-                <tr class="${idx === 0 ? 'podium-1' : ''}">
-                  <td><span class="pos-badge ${pClass}">${idx === 0 ? '🏆' : c.finishOrder}</span></td>
-                  <td><span class="driver-cell"><span class="swatch" style="background:${c.primaryColor}"></span>${escapeHtml(c.name)}</span></td>
-                  <td><strong style="color:#2ee59d;">${etStr}</strong> · ${trapStr} <span style="color:var(--text-muted); font-size:12px;">(${launchStr} · ${perfStr})</span></td>
-                  <td>${etStr}</td>
-                </tr>
-              `;
-            } else {
-              statHtml = c.eliminated ? '🛸 Destroyed' : `Lap ${c.lap} · ${'❤️'.repeat(c.lives)}`;
-            }
-            return `
-              <tr class="${idx === 0 ? 'podium-1' : ''}">
-                <td><span class="pos-badge ${pClass}">${idx === 0 ? '🏆' : c.finishOrder}</span></td>
-                <td><span class="driver-cell"><span class="swatch" style="background:${c.primaryColor}"></span>${escapeHtml(c.name)}</span></td>
-                <td>${statHtml}</td>
-                <td>${formatTime(this.raceTime)}</td>
-              </tr>
-            `;
-          }
-          if (isCtf) {
-            return `
-              <tr class="${idx === 0 ? 'podium-1' : ''}">
-                <td><span class="pos-badge ${pClass}">${idx === 0 ? '🏆' : c.finishOrder}</span></td>
-                <td><span class="driver-cell"><span class="swatch" style="background:${c.primaryColor}"></span>${escapeHtml(c.name)}</span></td>
-                <td><strong style="color:#facc15; font-size:16px;">🚩 ${c.flagScore}</strong> <span style="color:var(--text-muted)">/ ${CTF_TARGET_FLAGS}</span></td>
-                <td>${formatTime(this.raceTime)}</td>
-              </tr>
-            `;
-          }
           return `
             <tr class="${idx === 0 ? 'podium-1' : ''}">
               <td><span class="pos-badge ${pClass}">${c.finishOrder}</span></td>
@@ -4256,102 +3505,51 @@ export class RallyGame {
         this.mode === 'championship' && this.currentStageIdx >= TRACKS.length - 1;
       const isOnlineHost = this.mode === 'online' && this.net.isHost();
 
-      const isSoloDragGhost = activeParty === 'drag_race' && Boolean(this.partyState?.dragSoloGhost);
-      const ghostCompareRow =
-        isSoloDragGhost && this.prevDragBestBeforeRun
-          ? `
-            <tr>
-              <td><span class="pos-badge" style="background:rgba(56,189,248,0.22); color:#7dd3fc;">👻</span></td>
-              <td><span class="driver-cell"><span class="swatch" style="background:#38bdf8"></span>PREVIOUS PB GHOST</span></td>
-              <td><strong style="color:#7dd3fc;">${this.prevDragBestBeforeRun.et.toFixed(2)}s</strong> · ${this.prevDragBestBeforeRun.trapSpeedKmh} km/h <span style="color:var(--text-muted); font-size:12px;">(${this.prevDragBestBeforeRun.launchRating} · ${this.prevDragBestBeforeRun.perfectShifts}/5⚡)</span></td>
-              <td>${this.prevDragBestBeforeRun.et.toFixed(2)}s</td>
-            </tr>
-          `
-          : '';
-      const dragDeltaBadge =
-        isSoloDragGhost && this.lastDragDelta !== null
-          ? this.lastDragDelta <= 0
-            ? ` · <strong style="color:#2ee59d;">NEW PB! -${Math.abs(this.lastDragDelta).toFixed(2)}s faster than Ghost!</strong>`
-            : ` · <strong style="color:#fb923c;">+${this.lastDragDelta.toFixed(2)}s behind Ghost PB</strong>`
-          : isSoloDragGhost
-            ? ` · <strong style="color:#38bdf8;">Personal Best Ghost recorded — race again to beat it!</strong>`
-            : '';
+      const p1Best = this.cars.find((c) => c.playerSlot === 0)?.bestLapTime ?? this.bestLaps[this.track.def.id] ?? null;
+      const stageMedal = computeStageMedal(p1Best, this.track.def.parLapSec);
+      const medalBannerHtml = stageMedal
+        ? `<div style="margin-top:6px; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <span class="medal-pill medal-${stageMedal}">${stageMedal.toUpperCase()} MEDAL</span>
+            <span style="font-size:12px; color:var(--text-muted);">Best Lap ${formatTime(p1Best)} &middot; Gold Par ${formatTime(this.track.def.parLapSec)}</span>
+          </div>`
+        : `<div style="margin-top:6px; font-size:12px; color:var(--text-muted);">
+            Gold Par: <strong style="color:#fde047;">${formatTime(this.track.def.parLapSec)}</strong>${p1Best ? ` (${(p1Best - this.track.def.parLapSec).toFixed(1)}s to Gold)` : ''}
+          </div>`;
 
       el.innerHTML = `
         <div class="glass-modal">
           <div class="modal-header">
             <div>
-              <div class="modal-eyebrow">${
-                isSoloDragGhost
-                  ? `👻 Solo Drag Ghost · 402m Quarter-Mile`
-                  : partyMeta
-                    ? `${partyMeta.icon} ${partyMeta.name} Finish`
-                    : isCtf
-                      ? this.mode === 'online'
-                        ? `🚩 Online Capture the Flag · Room ${escapeHtml(this.net.roomCode)}`
-                        : `🚩 Capture the Flag Finish · Arena ${padStage(this.currentStageIdx + 1)}`
-                      : this.mode === 'online'
-                        ? `Online Room ${escapeHtml(this.net.roomCode)} &middot; ${TOTAL_LAPS} Laps`
-                        : `Stage ${padStage(this.currentStageIdx + 1)} Finish &middot; ${TOTAL_LAPS} Laps`
-              }</div>
-              <div class="modal-title">${
-                isSoloDragGhost && this.lastDragWasPb
-                  ? `🏆 NEW PERSONAL BEST!`
-                  : activeParty && this.partyState?.winnerLabel
-                    ? escapeHtml(this.partyState.winnerLabel)
-                    : this.track.def.name
-              }</div>
-              <div class="modal-sub">${
-                activeParty === 'soccer' && this.partyState
-                  ? `Final Score: 🔴 RED ${this.partyState.soccerScore[0]} — ${this.partyState.soccerScore[1]} BLUE 🔵 · ${this.track.def.name}`
-                  : isSoloDragGhost
-                    ? `${this.track.def.name}${dragDeltaBadge}`
-                    : this.track.def.subtitle
-              }</div>
+              <div class="modal-eyebrow">${this.mode === 'online'
+                ? `Online Room ${escapeHtml(this.net.roomCode)} &middot; ${TOTAL_LAPS} Laps`
+                : `Stage ${padStage(this.currentStageIdx + 1)} Finish &middot; ${TOTAL_LAPS} Laps`
+        }</div>
+              <div class="modal-title">${this.track.def.name}</div>
+              <div class="modal-sub">${this.track.def.subtitle}</div>
+              ${medalBannerHtml}
             </div>
           </div>
           <table class="results-table">
             <thead>
-              ${
-                activeParty
-                  ? `<tr><th>Pos</th><th>Driver</th><th>Result</th><th>Time</th></tr>`
-                  : isCtf
-                    ? `<tr><th>Pos</th><th>Driver</th><th>Flags Captured</th><th>Match Time</th></tr>`
-                    : `<tr><th>Pos</th><th>Driver</th><th>Best Lap</th><th>Points</th><th>Wrenches</th></tr>`
-              }
+              <tr><th>Pos</th><th>Driver</th><th>Best Lap</th><th>Points</th><th>Wrenches</th></tr>
             </thead>
-            <tbody>${rows}${ghostCompareRow}</tbody>
+            <tbody>${rows}</tbody>
           </table>
           <div class="btn-row">
             <button class="btn-modern" id="btn-results-menu">Main Menu</button>
-            ${
-              this.mode === 'online'
-                ? `<button class="btn-modern secondary" id="btn-online-back-lobby">Back to Lobby</button>
-                   ${isOnlineHost ? `<button class="btn-modern primary" id="btn-online-rematch">${isCtf || activeParty ? 'Play Again' : 'Race Again'} &#8594;</button>` : ''}`
-                : activeParty === 'drag_race'
-                  ? `<button class="btn-modern secondary" id="btn-toggle-drag-ghost">${isSoloDragGhost ? '🏎️ Race 4-Car Heat' : '👻 Solo Ghost Mode'}</button>
-                     <button class="btn-modern primary" id="btn-replay">${isSoloDragGhost ? '👻 Race Ghost Again' : 'Play Again'} &#8594;</button>`
-                  : activeParty
-                    ? `<button class="btn-modern secondary" id="btn-replay">Play Again</button>
-                       ${activeParty !== 'soccer' ? `<button class="btn-modern primary" id="btn-next-party">Next ${modeUsesArena(activeParty) ? 'Arena' : 'Stage'} &#8594;</button>` : ''}`
-                    : isCtf
-                      ? `<button class="btn-modern secondary" id="btn-replay">Play Again</button>
-                         <button class="btn-modern primary" id="btn-next-ctf">Next Arena &#8594;</button>`
-                      : this.mode === 'championship'
-                        ? isFinalChampStage
-                          ? `<button class="btn-modern primary" id="btn-final-podium">Final Standings &#8594;</button>`
-                          : `<button class="btn-modern primary" id="btn-service-park">Service Park Upgrades &#8594;</button>`
-                        : `<button class="btn-modern secondary" id="btn-replay">Race Again</button>
-                           <button class="btn-modern primary" id="btn-next-single">Next Stage &#8594;</button>`
-            }
+            ${this.mode === 'online'
+          ? `<button class="btn-modern secondary" id="btn-online-back-lobby">Back to Lobby</button>
+                   ${isOnlineHost ? `<button class="btn-modern primary" id="btn-online-rematch">Race Again &#8594;</button>` : ''}`
+          : this.mode === 'championship'
+            ? isFinalChampStage
+              ? `<button class="btn-modern primary" id="btn-final-podium">Final Standings &#8594;</button>`
+              : `<button class="btn-modern primary" id="btn-service-park">Service Park Upgrades &#8594;</button>`
+            : `<button class="btn-modern secondary" id="btn-replay">Race Again</button>
+                     <button class="btn-modern primary" id="btn-next-single">Next Stage &#8594;</button>`
+        }
           </div>
         </div>
       `;
-
-      el.querySelector('#btn-toggle-drag-ghost')?.addEventListener('click', () => {
-        this.dragSoloGhost = !this.dragSoloGhost;
-        this.startNewGame('drag_race', 0);
-      });
 
       el.querySelector('#btn-service-park')?.addEventListener('click', () => this.openServicePark());
       el.querySelector('#btn-final-podium')?.addEventListener('click', () => {
@@ -4359,28 +3557,7 @@ export class RallyGame {
         this.renderOverlay();
       });
       el.querySelector('#btn-replay')?.addEventListener('click', () => {
-        if (this.mode === 'drone_hunt') {
-          this.startNewGame('drone_hunt', this.currentStageIdx);
-        } else {
-          this.startStage(this.currentStageIdx);
-        }
-      });
-      el.querySelector('#btn-next-party')?.addEventListener('click', () => {
-        if (!activeParty) return;
-        if (modeUsesArena(activeParty)) {
-          const nextIdx = (this.currentStageIdx + 1) % CTF_ARENAS.length;
-          this.selectedCtfArenaIdx = nextIdx;
-          this.startNewGame(activeParty, nextIdx);
-        } else {
-          const nextIdx = (this.currentStageIdx + 1) % TRACKS.length;
-          this.selectedStageIdx = nextIdx;
-          this.startNewGame(activeParty, nextIdx);
-        }
-      });
-      el.querySelector('#btn-next-ctf')?.addEventListener('click', () => {
-        const nextIdx = (this.currentStageIdx + 1) % CTF_ARENAS.length;
-        this.selectedCtfArenaIdx = nextIdx;
-        this.startStage(nextIdx);
+        this.startStage(this.currentStageIdx);
       });
       el.querySelector('#btn-next-single')?.addEventListener('click', () => {
         const nextIdx = (this.currentStageIdx + 1) % TRACKS.length;
@@ -4537,16 +3714,7 @@ export class RallyGame {
     }
     return rooms
       .map((r) => {
-        const gm: OnlineMatchMode = r.gameMode ?? 'race';
-        const modeInfo = ARCADE_MODES.find((m) => m.id === gm);
-        const trackName =
-          gm === 'drag_race'
-            ? DRAG_STRIP_ARENA.name
-            : gm === 'soccer'
-              ? SOCCER_ARENA.name
-              : modeUsesArena(gm)
-                ? (CTF_ARENAS[r.stageIdx % CTF_ARENAS.length]?.name ?? 'Dustbowl Quarry')
-                : (TRACKS[r.stageIdx % TRACKS.length]?.name ?? 'Alpine Hairpins');
+        const trackName = TRACKS[r.stageIdx % TRACKS.length]?.name ?? 'Alpine Hairpins';
         const full = r.players >= r.maxPlayers || r.inRace;
         const specCount = r.spectators ?? 0;
         const specTxt = specCount > 0 ? ` &middot; ${specCount} Drone${specCount === 1 ? '' : 's'}` : '';
@@ -4556,7 +3724,7 @@ export class RallyGame {
               <div style="font-weight:700; font-size:14px; color:#f8fafc; display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
                 <span>${escapeHtml(r.hostName)}'s Room</span>
                 <span style="color:#7dd3fc; font-family:'Barlow Condensed',sans-serif; letter-spacing:0.1em;">${escapeHtml(r.code)}</span>
-                <span class="online-mode-tag ${modeInfo ? 'ctf' : 'race'}">${modeInfo ? `${modeInfo.icon} ${modeInfo.shortName}` : '🏁 RACE'}</span>
+                <span class="online-mode-tag race">🏁 RALLY</span>
               </div>
               <div style="font-size:12px; color:var(--text-muted);">
                 ${escapeHtml(trackName)} &middot; ${r.players}/${r.maxPlayers} drivers${specTxt} ${r.inRace ? '&middot; Live' : '&middot; Open'}
@@ -4734,9 +3902,9 @@ export class RallyGame {
         const liveryPicker = p.isSelf
           ? `<div class="livery-picker">
               ${LIVERIES.map(
-                (l, idx) =>
-                  `<button class="livery-dot-btn ${p.livery === idx ? 'active' : ''}" data-livery="${idx}" style="background:${l.hex};" title="${l.name}"></button>`,
-              ).join('')}
+            (l, idx) =>
+              `<button class="livery-dot-btn ${p.livery === idx ? 'active' : ''}" data-livery="${idx}" style="background:${l.hex};" title="${l.name}"></button>`,
+          ).join('')}
             </div>`
           : '';
         seatCards.push(`
@@ -4749,18 +3917,16 @@ export class RallyGame {
                 </div>
                 <div style="display:flex; gap:5px; margin-top:3px;">
                   ${p.isHost ? `<span class="lobby-tag host">Host</span>` : ''}
-                  ${
-                    p.isHost
-                      ? ''
-                      : p.ready
-                        ? `<span class="lobby-tag ready">Ready</span>`
-                        : `<span class="lobby-tag wait">Not Ready</span>`
-                  }
-                  ${
-                    !p.isSelf && p.pingMs !== null
-                      ? `<span class="lobby-tag ping">${p.pingMs} ms</span>`
-                      : ''
-                  }
+                  ${p.isHost
+            ? ''
+            : p.ready
+              ? `<span class="lobby-tag ready">Ready</span>`
+              : `<span class="lobby-tag wait">Not Ready</span>`
+          }
+                  ${!p.isSelf && p.pingMs !== null
+            ? `<span class="lobby-tag ping">${p.pingMs} ms</span>`
+            : ''
+          }
                 </div>
               </div>
             </div>
@@ -4781,47 +3947,15 @@ export class RallyGame {
       }
     }
 
-    const lobbyMode: OnlineMatchMode = settings.gameMode ?? 'race';
-    const isLobbyArena = modeUsesArena(lobbyMode);
-    const isLobbySoccer = lobbyMode === 'soccer';
-    const isLobbyDrag = lobbyMode === 'drag_race';
-    const stageBtns = isLobbyDrag
-      ? `<button class="lobby-stage-btn selected" data-lobby-stage="0" ${isHost ? '' : 'disabled'}>🚦 ${escapeHtml(DRAG_STRIP_ARENA.name)}</button>`
-      : isLobbySoccer
-        ? `<button class="lobby-stage-btn selected" data-lobby-stage="0" ${isHost ? '' : 'disabled'}>⚽ ${escapeHtml(SOCCER_ARENA.name)}</button>`
-        : isLobbyArena
-          ? CTF_ARENAS.map(
-              (a, idx) => `
-                <button class="lobby-stage-btn ${settings.stageIdx % CTF_ARENAS.length === idx ? 'selected' : ''}" data-lobby-stage="${idx}" ${isHost ? '' : 'disabled'}>
-                  🚩 ${padStage(idx + 1)} ${escapeHtml(a.name)}
-                </button>
-              `,
-            ).join('')
-          : TRACKS.map(
-              (t, idx) => `
-                <button class="lobby-stage-btn ${settings.stageIdx % TRACKS.length === idx ? 'selected' : ''}" data-lobby-stage="${idx}" ${isHost ? '' : 'disabled'}>
-                  ${padStage(idx + 1)} ${escapeHtml(t.name)}
-                </button>
-              `,
-            ).join('');
+    const stageBtns = TRACKS.map(
+      (t, idx) => `
+        <button class="lobby-stage-btn ${settings.stageIdx % TRACKS.length === idx ? 'selected' : ''}" data-lobby-stage="${idx}" ${isHost ? '' : 'disabled'}>
+          ${padStage(idx + 1)} ${escapeHtml(t.name)}
+        </button>
+      `,
+    ).join('');
 
-    const curStage = isLobbyDrag
-      ? DRAG_STRIP_ARENA
-      : isLobbySoccer
-        ? SOCCER_ARENA
-        : isLobbyArena
-          ? (CTF_ARENAS[settings.stageIdx % CTF_ARENAS.length] ?? CTF_ARENAS[0])
-          : (TRACKS[settings.stageIdx % TRACKS.length] ?? TRACKS[0]);
-
-    const lobbyModePills = [
-      { id: 'race' as OnlineMatchMode, label: '🏁 Race' },
-      ...ARCADE_MODES.map((m) => ({ id: m.id as OnlineMatchMode, label: `${m.icon} ${m.shortName}` })),
-    ]
-      .map(
-        (m) =>
-          `<button class="lobby-mode-pill ${lobbyMode === m.id ? 'active' : ''}" data-lobby-mode="${m.id}" ${isHost ? '' : 'disabled'}>${m.label}</button>`,
-      )
-      .join('');
+    const curStage = TRACKS[settings.stageIdx % TRACKS.length] ?? TRACKS[0];
     const waitingForHost = this.net.isWaitingForHost();
     const relayStats = this.net.getRelayStats();
     const connBadge = relayStats.open > 0 ? 'Online' : 'Reconnecting…';
@@ -4839,14 +3973,14 @@ export class RallyGame {
             <span class="lobby-spec-label">🛸 Drone Spectators</span>
             <div class="lobby-spec-chips">
               ${spectators
-                .map(
-                  (sp) => `
+          .map(
+            (sp) => `
                     <span class="lobby-spec-chip ${sp.isSelf ? 'self' : ''}">
                       ${escapeHtml(sp.name)}${sp.isSelf ? ' (You)' : ''}${sp.isHost ? ' · Host' : ''}
                     </span>
                   `,
-                )
-                .join('')}
+          )
+          .join('')}
             </div>
           </div>
         `
@@ -4869,14 +4003,13 @@ export class RallyGame {
         </div>
 
         ${this.lobbyNotice ? `<div class="lobby-error-banner" style="margin-top:10px;">${escapeHtml(this.lobbyNotice)}</div>` : ''}
-        ${
-          waitingForHost && this.net.hostWaitTimedOut
-            ? `<div class="lobby-error-banner" style="margin-top:10px; display:flex; align-items:center; justify-content:space-between; gap:12px; background:rgba(245,158,11,0.16); border-color:rgba(245,158,11,0.45); color:#fef3c7;">
+        ${waitingForHost && this.net.hostWaitTimedOut
+        ? `<div class="lobby-error-banner" style="margin-top:10px; display:flex; align-items:center; justify-content:space-between; gap:12px; background:rgba(245,158,11,0.16); border-color:rgba(245,158,11,0.45); color:#fef3c7;">
                 <span>Still searching for Host in <strong>${escapeHtml(this.net.roomCode)}</strong>. Keep the host tab open on the same version, or take over as Host.</span>
                 <button class="mini-btn" id="btn-claim-host" style="flex-shrink:0;">Become Host</button>
               </div>`
-            : ''
-        }
+        : ''
+      }
 
         <div class="lobby-grid">
           <div class="lobby-panel">
@@ -4903,15 +4036,20 @@ export class RallyGame {
 
           <div class="lobby-panel">
             <div class="lobby-panel-title">
-              <span>Match Mode &amp; ${isLobbyDrag ? 'Drag Strip' : isLobbySoccer ? 'Stadium' : isLobbyArena ? 'Open Arena' : 'Stage'}</span>
+              <span>Rally Stage (${TRACKS.length})</span>
               <span>${isHost ? 'Host Controls' : 'Host Picks'}</span>
             </div>
-            <div class="lobby-mode-grid">${lobbyModePills}</div>
             <div class="lobby-stage-grid">${stageBtns}</div>
             <div style="font-size:12px; color:var(--text-muted); margin-top:2px;">
               ${escapeHtml(curStage.subtitle)}
             </div>
-            <div style="display:flex; align-items:center; justify-content:space-between; margin-top:auto; padding-top:6px; border-top:1px solid rgba(255,255,255,0.08);">
+            <div style="display:flex; align-items:center; justify-content:space-between; margin-top:auto; padding-top:6px; border-top:1px solid rgba(255,255,255,0.08); gap:8px;">
+              <span style="font-size:13px; color:#e2e8f0; font-weight:600;">Ruleset</span>
+              <button class="mini-btn" id="btn-toggle-items" ${isHost ? '' : 'disabled'}>
+                ${settings.itemsEnabled ? 'Arcade Items' : 'Pure Rally'}
+              </button>
+            </div>
+            <div style="display:flex; align-items:center; justify-content:space-between; padding-top:6px; border-top:1px solid rgba(255,255,255,0.08); gap:8px;">
               <span style="font-size:13px; color:#e2e8f0; font-weight:600;">Fill Empty Slots with AI</span>
               <button class="mini-btn" id="btn-toggle-aifill" ${isHost ? '' : 'disabled'}>
                 ${settings.aiFill ? 'AI Fill: ON' : 'AI Fill: OFF'}
@@ -4922,29 +4060,27 @@ export class RallyGame {
 
         <div class="btn-row">
           <button class="btn-modern" id="btn-leave-room">Leave Room</button>
-          ${
-            liveRaceJoinable
-              ? `<button class="btn-modern spec-btn" id="btn-join-live-spec">
+          ${liveRaceJoinable
+        ? `<button class="btn-modern spec-btn" id="btn-join-live-spec">
                   🛸 Race Live &mdash; Fly Drone Spectator &#8594;
                 </button>`
-              : isHost
-                ? `<button class="btn-modern primary" id="btn-start-online" ${connecting ? 'disabled' : ''}>
-                    ${
-                      selfIsSpectator
-                        ? 'Start Race (Fly Drone) &#8594;'
-                        : allGuestsReady
-                          ? 'Start Race &#8594;'
-                          : 'Start Race Anyway &#8594;'
-                    }
+        : isHost
+          ? `<button class="btn-modern primary" id="btn-start-online" ${connecting ? 'disabled' : ''}>
+                    ${selfIsSpectator
+            ? 'Start Race (Fly Drone) &#8594;'
+            : allGuestsReady
+              ? 'Start Race &#8594;'
+              : 'Start Race Anyway &#8594;'
+          }
                   </button>`
-                : waitingForHost
-                  ? `<button class="btn-modern" disabled>Waiting for Host…</button>`
-                  : selfIsSpectator
-                    ? `<button class="btn-modern spec-btn" disabled>🛸 Ready as Drone Spectator</button>`
-                    : `<button class="btn-modern ${selfPlayer?.ready ? 'secondary' : 'primary'}" id="btn-toggle-ready" ${connecting ? 'disabled' : ''}>
+          : waitingForHost
+            ? `<button class="btn-modern" disabled>Waiting for Host…</button>`
+            : selfIsSpectator
+              ? `<button class="btn-modern spec-btn" disabled>🛸 Ready as Drone Spectator</button>`
+              : `<button class="btn-modern ${selfPlayer?.ready ? 'secondary' : 'primary'}" id="btn-toggle-ready" ${connecting ? 'disabled' : ''}>
                         ${selfPlayer?.ready ? 'Ready ✓ (Click to Cancel)' : 'Ready Up ✓'}
                       </button>`
-          }
+      }
         </div>
       </div>
     `;
@@ -4974,30 +4110,21 @@ export class RallyGame {
       });
     });
 
-    el.querySelectorAll<HTMLButtonElement>('[data-lobby-mode]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        if (!this.net.isHost()) return;
-        const gm = (btn.dataset.lobbyMode ?? 'race') as OnlineMatchMode;
-        const nextIdx =
-          gm === 'soccer' || gm === 'drag_race' ? 0 : modeUsesArena(gm) ? this.selectedCtfArenaIdx : this.selectedStageIdx;
-        this.setupStage(nextIdx, true, gm);
-        this.net.updateRoomSettings({ gameMode: gm, stageIdx: nextIdx });
-      });
-    });
-
     el.querySelectorAll<HTMLButtonElement>('[data-lobby-stage]').forEach((btn) => {
       btn.addEventListener('click', () => {
         if (!this.net.isHost()) return;
         const idx = Number(btn.dataset.lobbyStage ?? 0);
-        const curMode: OnlineMatchMode = this.net.getSettings().gameMode ?? 'race';
-        if (modeUsesArena(curMode)) {
-          this.selectedCtfArenaIdx = idx;
-        } else if (curMode !== 'soccer' && curMode !== 'drag_race') {
-          this.selectedStageIdx = idx;
-        }
-        this.setupStage(idx, true, curMode);
-        this.net.updateRoomSettings({ stageIdx: idx });
+        this.selectedStageIdx = idx;
+        this.setupStage(idx, true, 'race');
+        this.net.updateRoomSettings({ gameMode: 'race', stageIdx: idx });
       });
+    });
+
+    el.querySelector('#btn-toggle-items')?.addEventListener('click', () => {
+      if (!this.net.isHost()) return;
+      const next = !this.net.getSettings().itemsEnabled;
+      this.net.updateRoomSettings({ itemsEnabled: next });
+      this.setupStage(this.selectedStageIdx, true, 'race');
     });
 
     el.querySelector('#btn-toggle-aifill')?.addEventListener('click', () => {

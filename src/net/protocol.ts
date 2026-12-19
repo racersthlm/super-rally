@@ -131,8 +131,10 @@ export interface LobbyRoomSettings {
   isPublic: boolean;
   inRace: boolean;
   raceId: number;
-  /** Online match mode: Rally Race, Capture the Flag, or any of the 8 Party/Arcade modes! */
+  /** Online match mode: Rally Race */
   gameMode?: OnlineMatchMode;
+  /** Whether arcade power-up pads are active (false = Pure Rally) */
+  itemsEnabled?: boolean;
   /** Active race grid slots broadcast by Host so late-joining Drone Spectators can jump straight in! */
   activeSlots?: RaceSlotAssignment[];
 }
@@ -181,6 +183,7 @@ export type NetControlMessage =
       stageIdx: number;
       aiFill: boolean;
       gameMode?: OnlineMatchMode;
+      itemsEnabled?: boolean;
       slots: RaceSlotAssignment[];
     }
   | {

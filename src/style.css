@@ -3723,3 +3723,202 @@ kbd {
     display: none;
   }
 }
+
+/* --- Step 3: Rally Car Garage Selector --- */
+.rally-car-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.rally-car-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: rgba(255, 255, 255, 0.04);
+  color: #e2e8f0;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, transform 0.12s ease;
+}
+
+.rally-car-chip:hover {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.28);
+  transform: translateY(-1px);
+}
+
+.rally-car-chip.selected {
+  background: linear-gradient(135deg, rgba(255, 76, 41, 0.24), rgba(250, 204, 21, 0.14));
+  border-color: rgba(255, 102, 54, 0.9);
+  box-shadow: 0 0 0 1px rgba(255, 102, 54, 0.35), 0 4px 14px rgba(255, 76, 41, 0.2);
+}
+
+.rally-car-dot {
+  width: 10px;
+  height: 24px;
+  border-radius: 4px;
+  flex-shrink: 0;
+  box-shadow: 0 0 8px rgba(0, 0, 0, 0.45);
+}
+
+.rally-car-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.rally-car-name {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #f8fafc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rally-car-era {
+  font-size: 9.5px;
+  color: rgba(203, 213, 225, 0.78);
+  letter-spacing: 0.02em;
+}
+
+/* Crisp Studio Vector UI Icons & Motorsport Section Headers */
+.ui-svg-ico {
+  width: 14px;
+  height: 14px;
+  display: inline-block;
+  flex-shrink: 0;
+  vertical-align: -2px;
+}
+
+.pro-section-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: rgba(226, 232, 240, 0.8);
+  margin-top: 2px;
+}
+
+.pro-section-rule {
+  width: 14px;
+  height: 3px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, #ff4c29, #facc15);
+  flex-shrink: 0;
+}
+
+.ruleset-seg {
+  margin-top: 2px;
+}
+
+.garage-spec-card {
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: rgba(15, 23, 42, 0.56);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.garage-spec-tagline {
+  font-size: 11px;
+  font-weight: 600;
+  color: rgba(226, 232, 240, 0.88);
+  letter-spacing: 0.01em;
+}
+
+.garage-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 12px;
+}
+
+.garage-stat-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.garage-stat-lbl {
+  width: 40px;
+  font-family: var(--font-display);
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: rgba(148, 163, 184, 0.92);
+}
+
+.garage-stat-track {
+  flex: 1;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.garage-stat-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #ff4c29, #facc15);
+}
+
+.garage-stat-num {
+  width: 18px;
+  text-align: right;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+/* Metallic Stage Mastery Medals (Gold / Silver / Bronze) */
+.stage-medal-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.medal-gold {
+  background: linear-gradient(135deg, #fde047, #d97706);
+  color: #1c1917;
+  box-shadow: 0 0 8px rgba(250, 204, 21, 0.55);
+}
+
+.medal-silver {
+  background: linear-gradient(135deg, #f1f5f9, #94a3b8);
+  color: #0f172a;
+  box-shadow: 0 0 6px rgba(203, 213, 225, 0.45);
+}
+
+.medal-bronze {
+  background: linear-gradient(135deg, #fdba74, #b45309);
+  color: #1c1917;
+  box-shadow: 0 0 6px rgba(234, 88, 12, 0.4);
+}
+
+.medal-pill {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  margin-right: 4px;
+}
+
+.medal-pill.medal-target {
+  background: rgba(250, 204, 21, 0.14);
+  color: #fde047;
+  border: 1px solid rgba(250, 204, 21, 0.32);
+}

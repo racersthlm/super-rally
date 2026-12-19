@@ -1,5 +1,16 @@
 import * as THREE from 'three';
+import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
 import { LIVERIES } from '../art/spriteAtlas';
+import { getGridTeamColors } from '../config/carClasses';
+import { POWERUP_DEFS } from '../config/powerups';
+import { applyRallyCarModelToRig, preloadAllRallyCars, RALLY_CAR_CATALOG } from './carModelLoader';
+import {
+  CarLightTrailSystem,
+  getRadialGlowTexture,
+  getSoftDustCloudTexture,
+  SpeedLinesVfx,
+} from './nfsVfx';
+import { getPowerUpBadgeTexture } from './studioAssets';
 import { RenderContextState } from '../render/renderer';
 import { sampleTerrainHeight, sampleTerrainSlope } from '../tracks/terrainHeight';
 import { CameraMode, CarState, HUD_HEIGHT, PlayerCount, SCREEN_HEIGHT, SCREEN_WIDTH, WORLD_HEIGHT, WORLD_WIDTH } from '../types';
@@ -110,17 +121,24 @@ export class Renderer3D {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly pmrem: THREE.PMREMGenerator;
   private envRenderTarget: THREE.WebGLRenderTarget | null = null;
+  private hdriDayEnv: THREE.Texture | null = null;
+  private hdriNightEnv: THREE.Texture | null = null;
+  private currentAtmoHeadlights = false;
 
   private readonly scene: THREE.Scene;
   private readonly cam1: THREE.PerspectiveCamera;
   private readonly cam2: THREE.PerspectiveCamera;
   private readonly sunLight: THREE.DirectionalLight;
+  private readonly rimLight: THREE.DirectionalLight;
   private readonly hemiLight: THREE.HemisphereLight;
   private readonly headlight1: THREE.PointLight;
   private readonly headlight2: THREE.PointLight;
   private readonly sparkLight: THREE.PointLight;
+  private readonly boostLight: THREE.PointLight;
   private readonly rtxUnderglowLight: THREE.PointLight;
   private readonly rtxTailLight: THREE.PointLight;
+  private readonly carWasBoosting: boolean[] = [false, false, false, false];
+  private readonly carBoostIgniteTimer: number[] = [0, 0, 0, 0];
   private readonly rtx: RtxPipeline;
   private rtxEnabled = false;
   private readonly rtxProbePos = new THREE.Vector3();
@@ -129,6 +147,7 @@ export class Renderer3D {
   private currentTrackId = '';
   private trackAssets: Track3DAssets | null = null;
 
+  private selectedRallyCarIdx = 0;
   private readonly carRigs: RallyCarRig[] = [];
   private readonly carAuras: Array<ReturnType<typeof createCarPowerUpAura3D>> = [];
   private readonly ghostRig: RallyCarRig;
@@ -138,8 +157,8 @@ export class Renderer3D {
   private readonly coneMeshes: THREE.Group[] = [];
   private readonly hayMeshes: THREE.Group[] = [];
   private readonly debrisMeshes: Array<ReturnType<typeof createCarDebrisMesh3D>> = [];
-  private readonly heliMeshes: Array<{ root: THREE.Group; rotor: THREE.Group }> = [];
-  private readonly tornadoMesh: { root: THREE.Group; rings: THREE.Mesh[] };
+  private readonly heliMeshes: Array<ReturnType<typeof createHelicopterMesh3D>> = [];
+  private readonly tornadoMesh: ReturnType<typeof createTornadoMesh3D>;
   private readonly flagBeacon: ReturnType<typeof createFlagBeaconMesh3D>;
   private readonly flagLight: THREE.PointLight;
   private readonly flagArrows: [THREE.Group, THREE.Group];
@@ -151,6 +170,8 @@ export class Renderer3D {
 
   private readonly particleInst: THREE.InstancedMesh;
   private readonly smokeInst: THREE.InstancedMesh;
+  private readonly carTrails: CarLightTrailSystem;
+  private readonly speedLines: SpeedLinesVfx;
   private readonly dummy = new THREE.Object3D();
   private readonly tempCol = new THREE.Color();
   private readonly projVec = new THREE.Vector3();
@@ -169,6 +190,11 @@ export class Renderer3D {
   private droneInitialized = false;
   private readonly dronePos = new THREE.Vector3();
   private readonly droneLook = new THREE.Vector3();
+  // Quick hero close-up 360-degree flyby triggered when switching cars in the Garage menu!
+  private droneFlybyElapsed = -1;
+  private readonly droneFlybyDuration = 3.7;
+  private droneFlybyCarId = 0;
+  private droneFlybyStartAngle = 0;
 
   // Interactive Flyable Spectator Drone physics state
   private freeDroneInitialized = false;
@@ -211,8 +237,8 @@ export class Renderer3D {
 
     this.scene = new THREE.Scene();
 
-    this.cam1 = new THREE.PerspectiveCamera(54, SCREEN_WIDTH / (SCREEN_HEIGHT - HUD_HEIGHT), 1, 3800);
-    this.cam2 = new THREE.PerspectiveCamera(54, (SCREEN_WIDTH * 0.5) / (SCREEN_HEIGHT - HUD_HEIGHT), 1, 3800);
+    this.cam1 = new THREE.PerspectiveCamera(54, SCREEN_WIDTH / (SCREEN_HEIGHT - HUD_HEIGHT), 1, 5400);
+    this.cam2 = new THREE.PerspectiveCamera(54, (SCREEN_WIDTH * 0.5) / (SCREEN_HEIGHT - HUD_HEIGHT), 1, 5400);
 
     this.hemiLight = new THREE.HemisphereLight(0xaad8ff, 0x2c6b34, 0.72);
     this.scene.add(this.hemiLight);
@@ -235,6 +261,11 @@ export class Renderer3D {
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
+    // Subtle cool sky bounce rim light opposite the sun for studio-grade color separation on shaded sides!
+    this.rimLight = new THREE.DirectionalLight(0x9bd0ff, 0.65);
+    this.rimLight.position.set(WORLD_WIDTH * 0.5 - 320, 120, WORLD_HEIGHT * 0.5 + 200);
+    this.scene.add(this.rimLight);
+
     // Real dynamic 3D PointLights for rally headlights & collision spark flashes!
     this.headlight1 = new THREE.PointLight(0xfff1c2, 0, 88, 1.45);
     this.scene.add(this.headlight1);
@@ -242,15 +273,17 @@ export class Renderer3D {
     this.scene.add(this.headlight2);
     this.sparkLight = new THREE.PointLight(0xff9d3b, 0, 62, 1.5);
     this.scene.add(this.sparkLight);
+    this.boostLight = new THREE.PointLight(0xff6a0a, 0, 76, 1.4);
+    this.scene.add(this.boostLight);
     this.rtxUnderglowLight = new THREE.PointLight(0x22d3ee, 0, 56, 1.6);
     this.scene.add(this.rtxUnderglowLight);
     this.rtxTailLight = new THREE.PointLight(0xff2a2a, 0, 46, 1.6);
     this.scene.add(this.rtxTailLight);
     this.rtx = new RtxPipeline(this.renderer, this.scene, this.cam1);
 
-    // 4 rally car rigs + 1 translucent Time Trial ghost rig
+    // 4 sculpted WRC rally car rigs with numbered liveries + 1 translucent Time Trial ghost rig
     for (let i = 0; i < LIVERIES.length; i++) {
-      const rig = createRallyCarRig(LIVERIES[i], false);
+      const rig = createRallyCarRig(LIVERIES[i], false, `0${i + 1}`);
       rig.root.visible = false;
       this.scene.add(rig.root);
       this.carRigs.push(rig);
@@ -258,6 +291,30 @@ export class Renderer3D {
     this.ghostRig = createRallyCarRig(LIVERIES[1], true);
     this.ghostRig.root.visible = false;
     this.scene.add(this.ghostRig.root);
+
+    // Preload all 5 authentic CC0 3D Rally Cars (.glb + 8x HD textures) & assign a multi-car WRC grid!
+    preloadAllRallyCars().then(() => {
+      this.setSelectedRallyCar(this.selectedRallyCarIdx);
+    });
+
+    // Load real photographic CC0 Studio HDRIs (Venice Sunset + Moonless Night) for Forza/GT-grade car clearcoat reflections!
+    const rgbe = new RGBELoader();
+    rgbe.load('./textures/studio_day.hdr', (hdrTex) => {
+      const rt = this.pmrem.fromEquirectangular(hdrTex);
+      hdrTex.dispose();
+      this.hdriDayEnv = rt.texture;
+      if (!this.currentAtmoHeadlights) {
+        this.scene.environment = this.hdriDayEnv;
+      }
+    });
+    rgbe.load('./textures/studio_night.hdr', (hdrTex) => {
+      const rt = this.pmrem.fromEquirectangular(hdrTex);
+      hdrTex.dispose();
+      this.hdriNightEnv = rt.texture;
+      if (this.currentAtmoHeadlights) {
+        this.scene.environment = this.hdriNightEnv;
+      }
+    });
 
     // Golden Wrench meshes
     for (let i = 0; i < 6; i++) {
@@ -358,26 +415,40 @@ export class Renderer3D {
     this.tornadoMesh.root.visible = false;
     this.scene.add(this.tornadoMesh.root);
 
-    // Crisp bright 3D sparks / flames / debris cubes
-    const pGeo = new THREE.BoxGeometry(1, 1, 1);
-    const pMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.88 });
+    // Soft incandescent glowing spark & flame billboard sprites (ZERO boxy/paper diamond shards!)
+    const pGeo = new THREE.PlaneGeometry(1.6, 1.6);
+    const pMat = new THREE.MeshBasicMaterial({
+      map: getRadialGlowTexture(),
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+    });
     this.particleInst = new THREE.InstancedMesh(pGeo, pMat, MAX_3D_PARTICLES);
     this.particleInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.particleInst.frustumCulled = false;
     this.scene.add(this.particleInst);
 
-    // Soft, airy semi-transparent 3D smoke / dust / spray cubes (never blocks your view!)
-    const sGeo = new THREE.BoxGeometry(1, 1, 1);
+    // Painterly billowing volumetric dust/smoke/spray cloud billboards (ZERO flat grey circles!)
+    const sGeo = new THREE.PlaneGeometry(3.4, 3.4);
     const sMat = new THREE.MeshBasicMaterial({
+      map: getSoftDustCloudTexture(),
       color: 0xffffff,
       transparent: true,
-      opacity: 0.3,
+      opacity: 0.48,
       depthWrite: false,
+      side: THREE.DoubleSide,
     });
     this.smokeInst = new THREE.InstancedMesh(sGeo, sMat, MAX_3D_PARTICLES);
     this.smokeInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.smokeInst.frustumCulled = false;
     this.scene.add(this.smokeInst);
+
+    // Need-for-Speed 3D glowing tail-light & nitrous plasma light ribbons + high-speed camera warp streaks!
+    this.carTrails = new CarLightTrailSystem(this.scene, LIVERIES.length);
+    this.speedLines = new SpeedLinesVfx(this.scene);
 
     // 3D Weather instanced streaks/flakes
     const wGeo = new THREE.BoxGeometry(0.45, 1, 0.45);
@@ -404,39 +475,70 @@ export class Renderer3D {
    * crisp raytraced-style sky & sun reflections while keeping 8-bit pixel textures sharp.
    */
   private rebuildEnvironmentMap(atmo: BiomeAtmosphere): void {
+    this.currentAtmoHeadlights = atmo.headlights;
+    // Prefer real photographic CC0 Studio HDRI when loaded for genuine Forza/Gran-Turismo automotive reflections!
+    if (atmo.headlights && this.hdriNightEnv) {
+      this.scene.environment = this.hdriNightEnv;
+      return;
+    }
+    if (!atmo.headlights && this.hdriDayEnv) {
+      this.scene.environment = this.hdriDayEnv;
+      return;
+    }
+
     const envScene = new THREE.Scene();
-    const skyGeo = new THREE.SphereGeometry(50, 16, 12);
+    const skyGeo = new THREE.SphereGeometry(50, 32, 20);
     const c = document.createElement('canvas');
-    c.width = 64;
-    c.height = 32;
+    c.width = 512;
+    c.height = 256;
     const ctx = c.getContext('2d')!;
-    const grad = ctx.createLinearGradient(0, 0, 0, 32);
+    const grad = ctx.createLinearGradient(0, 0, 0, 256);
     const zHex = '#' + atmo.zenithHex.toString(16).padStart(6, '0');
+    const sHex = '#' + atmo.skyHex.toString(16).padStart(6, '0');
     const hHex = '#' + atmo.horizonHex.toString(16).padStart(6, '0');
     const gHex = '#' + atmo.hemiGroundHex.toString(16).padStart(6, '0');
     grad.addColorStop(0.0, zHex);
-    grad.addColorStop(0.46, hHex);
+    grad.addColorStop(0.28, sHex);
+    grad.addColorStop(0.47, hHex);
     grad.addColorStop(0.54, gHex);
-    grad.addColorStop(1.0, '#10151c');
+    grad.addColorStop(1.0, '#121822');
     ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 64, 32);
+    ctx.fillRect(0, 0, 512, 256);
+
+    // Soft bright studio cloud bands across upper sky hemisphere for crisp automotive clearcoat reflections!
+    for (let i = 0; i < 24; i++) {
+      const cx = ((i * 73) % 512);
+      const cy = 42 + ((i * 29) % 68);
+      const rx = 28 + (i % 5) * 14;
+      const ry = 7 + (i % 3) * 4;
+      const cg = ctx.createRadialGradient(cx, cy, 2, cx, cy, rx);
+      cg.addColorStop(0, 'rgba(255,255,255,0.42)');
+      cg.addColorStop(1, 'rgba(255,255,255,0.0)');
+      ctx.fillStyle = cg;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.scale(1, ry / rx);
+      ctx.beginPath();
+      ctx.arc(0, 0, rx, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
 
     const skyTex = new THREE.CanvasTexture(c);
     skyTex.colorSpace = THREE.SRGBColorSpace;
     const skyMat = new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide });
     envScene.add(new THREE.Mesh(skyGeo, skyMat));
 
-    // Bright specular sun disk for gleaming water/wet-road glints!
-    const sunGeo = new THREE.SphereGeometry(6.5, 10, 10);
+    // Blazing specular sun disk + warm corona for realistic clearcoat & water glints!
+    const sunGeo = new THREE.SphereGeometry(6.2, 14, 14);
     const sunMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
     const sunDisk = new THREE.Mesh(sunGeo, sunMat);
     const dir = new THREE.Vector3(atmo.sunDir[0], atmo.sunDir[1], atmo.sunDir[2]).normalize();
     sunDisk.position.copy(dir.multiplyScalar(38));
     envScene.add(sunDisk);
 
-    // Secondary warm sky bounce halo
-    const haloGeo = new THREE.SphereGeometry(12, 10, 10);
-    const haloMat = new THREE.MeshBasicMaterial({ color: atmo.sunHex, transparent: true, opacity: 0.45 });
+    const haloGeo = new THREE.SphereGeometry(13.5, 12, 12);
+    const haloMat = new THREE.MeshBasicMaterial({ color: atmo.sunHex, transparent: true, opacity: 0.55 });
     const halo = new THREE.Mesh(haloGeo, haloMat);
     halo.position.copy(sunDisk.position);
     envScene.add(halo);
@@ -444,7 +546,7 @@ export class Renderer3D {
     if (this.envRenderTarget) {
       this.envRenderTarget.dispose();
     }
-    this.envRenderTarget = this.pmrem.fromScene(envScene, 0.02);
+    this.envRenderTarget = this.pmrem.fromScene(envScene, 0.015);
     this.scene.environment = this.envRenderTarget.texture;
 
     skyGeo.dispose();
@@ -471,6 +573,23 @@ export class Renderer3D {
     if (!preservePose) {
       this.droneTime = 0;
       this.droneInitialized = false;
+      this.droneFlybyElapsed = -1;
+    }
+  }
+
+  /**
+   * Races the title-screen drone straight down to the chosen rally car, sweeps a fast heroic
+   * 360-degree round flyby around it, then smoothly returns to its regular scenic flight path!
+   */
+  triggerDroneCarFlyby(targetCarId = 0): void {
+    this.droneFlybyCarId = targetCarId;
+    // If already mid-orbit, keep current orbit angle smoothly and extend the showcase; otherwise start fresh race-in!
+    if (this.droneFlybyElapsed >= 0.7 && this.droneFlybyElapsed < 2.95) {
+      this.droneFlybyStartAngle += ((this.droneFlybyElapsed - 0.7) / 2.25) * Math.PI * 2;
+      this.droneFlybyElapsed = 0.7;
+    } else {
+      this.droneFlybyElapsed = 0;
+      this.droneFlybyStartAngle = 0.55; // Swoop in right off the front-3/4 hood & headlights!
     }
   }
 
@@ -716,6 +835,25 @@ export class Renderer3D {
     return this.rtxEnabled;
   }
 
+  /** Live-swap Player 1's selected 3D Rally Car and paint the 4 grid slots in 4 unmistakable full-body colors (Red, Blue, Yellow, Green)! */
+  setSelectedRallyCar(catalogIdx: number): void {
+    const count = RALLY_CAR_CATALOG.length;
+    const p1Idx = ((catalogIdx % count) + count) % count;
+    this.selectedRallyCarIdx = p1Idx;
+    const gridColors = getGridTeamColors(p1Idx);
+    const tasks: Array<Promise<void>> = [];
+    for (let i = 0; i < this.carRigs.length; i++) {
+      const modelIdx = (p1Idx + i) % count;
+      tasks.push(applyRallyCarModelToRig(this.carRigs[i], modelIdx, false, gridColors[i % 4]));
+    }
+    tasks.push(applyRallyCarModelToRig(this.ghostRig, p1Idx, true));
+    Promise.all(tasks).then(() => {
+      if (this.rtxEnabled) {
+        this.applyRtxMaterialEnhancements(true, this.rtx.getReflectionTexture());
+      }
+    });
+  }
+
   private applyRtxMaterialEnhancements(enabled: boolean, liveCubeEnv: THREE.CubeTexture | null): void {
     const carEnv = enabled && liveCubeEnv ? liveCubeEnv : null;
     for (const rig of this.carRigs) {
@@ -758,6 +896,7 @@ export class Renderer3D {
     focusCar: CarState | undefined,
     pos: { x: number; y: number; z: number } | undefined,
     time: number,
+    nightLights = false,
   ): void {
     if (!this.rtxEnabled || !focusCar || !pos || focusCar.crashTimer > 0) {
       this.rtxUnderglowLight.intensity = 0;
@@ -779,20 +918,21 @@ export class Renderer3D {
       this.rtxUnderglowLight.intensity = 95;
       this.rtxUnderglowLight.position.set(pos.x, pos.y + 1.5, pos.z);
     } else if (focusCar.boosting || pu.megaBoostTimer > 0) {
-      this.rtxUnderglowLight.color.setHex(0xff7a1a);
-      this.rtxUnderglowLight.intensity = 125;
+      const fireFlicker = 0.9 + Math.sin(time * 74) * 0.1;
+      this.rtxUnderglowLight.color.setHex(0xff7a24);
+      this.rtxUnderglowLight.intensity = 30 * fireFlicker;
       this.rtxUnderglowLight.position.set(
-        pos.x - Math.cos(focusCar.angle) * 9,
-        pos.y + 1.4,
-        pos.z - Math.sin(focusCar.angle) * 9,
+        pos.x - Math.cos(focusCar.angle) * 8.0,
+        pos.y + 1.0,
+        pos.z - Math.sin(focusCar.angle) * 8.0,
       );
     } else {
       this.rtxUnderglowLight.intensity = 0;
     }
 
-    // Crisp crimson tail-light / brake-light pool illuminating wet asphalt behind the car!
-    const brakeBoost = focusCar.handbraking ? 1.85 : 1.0;
-    this.rtxTailLight.intensity = 42 * brakeBoost;
+    // Crisp crimson tail-light / brake-light pool behind the car (OFF in daytime unless actively braking!)
+    const focusBraking = Boolean(focusCar.braking || focusCar.handbraking);
+    this.rtxTailLight.intensity = focusBraking ? 76 : nightLights ? 40 : 0;
     this.rtxTailLight.position.set(
       pos.x - Math.cos(focusCar.angle) * 8.5,
       pos.y + 2.2,
@@ -843,6 +983,14 @@ export class Renderer3D {
     this.hemiLight.color.setHex(atmo.hemiSkyHex);
     this.hemiLight.groundColor.setHex(atmo.hemiGroundHex);
 
+    this.rimLight.color.setHex(atmo.hemiSkyHex);
+    this.rimLight.intensity = atmo.headlights ? 0.45 : 0.72;
+    this.rimLight.position.set(
+      WORLD_WIDTH * 0.5 - atmo.sunDir[0] * 0.9,
+      Math.max(85, atmo.sunDir[1] * 1.1),
+      WORLD_HEIGHT * 0.5 - atmo.sunDir[2] * 0.9,
+    );
+
     this.rebuildEnvironmentMap(atmo);
     if (this.rtxEnabled) {
       this.applyRtxMaterialEnhancements(true, this.rtx.getReflectionTexture());
@@ -852,6 +1000,7 @@ export class Renderer3D {
       rig.headlightBeam.visible = atmo.headlights;
     }
 
+    this.carTrails.clearAll();
     this.resetCameraSnap();
   }
 
@@ -935,8 +1084,8 @@ export class Renderer3D {
     const targetSurge = Math.max(-3.6, Math.min(4.8, accelRate * 0.016 + (car.boosting ? 2.8 : 0)));
     rig.surge += (targetSurge - rig.surge) * (1 - Math.exp(-8.5 * dt));
 
-    const targetBackDist = 23.4 + Math.min(4.8, speed * 0.02) + rig.surge;
-    const targetCamHeight = 13.6 + Math.min(1.5, speed * 0.007) + pose.z * 0.24;
+    const targetBackDist = 28.5 + Math.min(5.2, speed * 0.022) + rig.surge;
+    const targetCamHeight = 15.2 + Math.min(1.6, speed * 0.007) + pose.z * 0.24;
 
     if (!rig.initialized) {
       rig.angle = targetAngle;
@@ -1026,7 +1175,7 @@ export class Renderer3D {
     // Sync live tire-rut decals onto 3D ground texture every 3 frames
     this.decalTick++;
     if (this.trackAssets && this.decalTick % 3 === 0) {
-      this.trackAssets.groundTexCtx.drawImage(state.track.groundCanvas, 0, 0);
+      this.trackAssets.groundTexCtx.drawImage(state.track.groundCanvas3D ?? state.track.groundCanvas, 0, 0);
       this.trackAssets.groundTexCtx.drawImage(state.particles.decalGroundCanvas, 0, 0);
       this.trackAssets.groundTexture.needsUpdate = true;
     }
@@ -1046,6 +1195,16 @@ export class Renderer3D {
           mat.color.setHex(litRed ? 0xff3b30 : 0x2c3445);
           mat.emissive.setHex(litRed ? 0xff2218 : 0x000000);
         }
+      }
+
+      if (this.trackAssets.skyUniforms) {
+        this.trackAssets.skyUniforms.uTime.value = state.time;
+      }
+      if (this.trackAssets.oceanUniforms) {
+        this.trackAssets.oceanUniforms.uTime.value = state.time;
+      }
+      if (this.trackAssets.groundUniforms) {
+        this.trackAssets.groundUniforms.uTime.value = state.time;
       }
 
       const finalLap = state.cars.some((c) => c.lap >= 4);
@@ -1138,105 +1297,128 @@ export class Renderer3D {
         rig.body.rotation.z += (pitchTarget - rig.body.rotation.z) * Math.min(1, 18 * dt);
       }
 
-      // Animate all 4 independent wheel assemblies: wheel travel, coilover spring compression, wishbones & 2WD rear wheelspin!
-      const wheelSpin = speed * dt * 0.35;
+      // Animate wheels & damage (supports both real high-detail Ferrari 458 .glb model & procedural fallback!)
+      const wheelSpin = speed * dt * 0.42;
       const rearWheelSpin =
         susp.throttleActive && (!susp.rearGrounded || car.boosting || car.driftIntensity > 0.28)
-          ? Math.max(wheelSpin * 2.4, 18 * dt)
+          ? Math.max(wheelSpin * 2.2, 18 * dt)
           : wheelSpin;
-      const frontSteer = Math.max(-0.58, Math.min(0.58, -car.angularVel * 0.11 + lat * 0.0062));
-      for (let wi = 0; wi < rig.wheelAssemblies.length; wi++) {
-        const wa = rig.wheelAssemblies[wi];
-        const travel = susp.wheelTravel[wi] ?? 0; // -0.98 droop .. +0.95 compressed
-        const wheelY = 1.42 + travel * 0.68;
-        wa.pivot.position.y = wheelY;
-        wa.tire.rotation.z -= wa.isFront ? wheelSpin : rearWheelSpin;
-        if (wa.isFront) {
-          wa.pivot.rotation.y = frontSteer;
+      const frontSteer = Math.max(-0.52, Math.min(0.52, -car.angularVel * 0.11 + lat * 0.0055));
+
+      if (rig.hasRealModel && rig.realSpinWheels && rig.realFrontSteerPivots) {
+        // Real 3D Rally Car wheels: spin around local +X (+Z forward roll!), steer front pivots around Y!
+        for (let wi = 0; wi < rig.realSpinWheels.length; wi++) {
+          const isFront = wi < 2;
+          rig.realSpinWheels[wi].rotation.x += isFront ? wheelSpin : rearWheelSpin;
         }
-        // Stretch/compress bright yellow coilover spring & chrome strut between chassis tower and wheel hub!
-        const towerY = 3.05 + rig.body.position.y;
-        const span = Math.max(0.55, towerY - wheelY);
-        wa.spring.position.y = wheelY + span * 0.5;
-        wa.spring.scale.y = span / 1.5;
-        wa.strut.position.y = wheelY + span * 0.5;
-        wa.strut.scale.y = span / 1.85;
-        // Pivot lower A-arm wishbone dynamically between chassis floorpan and moving wheel hub!
-        const sideSign = Math.sign(wa.baseZ);
-        const hubDeltaY = wheelY - (1.6 + rig.body.position.y);
-        wa.wishbone.position.y = 1.6 + rig.body.position.y + hubDeltaY * 0.5;
-        wa.wishbone.rotation.x = -sideSign * Math.atan2(hubDeltaY, 2.2);
-      }
+        for (const sp of rig.realFrontSteerPivots) {
+          sp.rotation.y = frontSteer;
+        }
+        // Animate the real rally car's hinged Hood & Doors on crash damage!
+        if (rig.realHoodPivot) {
+          rig.realHoodPivot.rotation.x = -susp.hoodAngle * 0.85;
+        }
+        if (rig.realDoorLPivot) {
+          rig.realDoorLPivot.rotation.y = -susp.leftDoorAngle * 0.85;
+        }
+        if (rig.realDoorRPivot) {
+          rig.realDoorRPivot.rotation.y = susp.rightDoorAngle * 0.85;
+        }
+        if (rig.realModelHolder) {
+          const baseS = rig.realModelScale ?? 3.0;
+          rig.realModelHolder.scale.set(
+            baseS,
+            baseS,
+            baseS * (1 - Math.min(0.06, (dmg.front + dmg.rear) * 0.03)),
+          );
+        }
+      } else {
+        for (let wi = 0; wi < rig.wheelAssemblies.length; wi++) {
+          const wa = rig.wheelAssemblies[wi];
+          const travel = susp.wheelTravel[wi] ?? 0; // -0.98 droop .. +0.95 compressed
+          const wheelY = 1.42 + travel * 0.68;
+          wa.pivot.position.y = wheelY;
+          wa.tire.rotation.z -= wa.isFront ? wheelSpin : rearWheelSpin;
+          if (wa.isFront) {
+            wa.pivot.rotation.y = frontSteer;
+          }
+          const towerY = 3.05 + rig.body.position.y;
+          const span = Math.max(0.55, towerY - wheelY);
+          wa.spring.position.y = wheelY + span * 0.5;
+          wa.spring.scale.y = span / 1.5;
+          wa.strut.position.y = wheelY + span * 0.5;
+          wa.strut.scale.y = span / 1.85;
+          const sideSign = Math.sign(wa.baseZ);
+          const hubDeltaY = wheelY - (1.6 + rig.body.position.y);
+          wa.wishbone.position.y = 1.6 + rig.body.position.y + hubDeltaY * 0.5;
+          wa.wishbone.rotation.x = -sideSign * Math.atan2(hubDeltaY, 2.2);
+        }
 
-      // Animate GTA-style articulated body damage: crumple zones, sagging bumpers, flapping hood/doors, crooked wing!
-      rig.frontNoseGroup.scale.x = 1 - dmg.front * 0.14;
-      rig.frontNoseGroup.position.x = 3.9 - dmg.front * 0.35;
-      rig.frontNoseGroup.rotation.z = -dmg.front * 0.08;
+        // Animate placeholder procedural body damage
+        rig.frontNoseGroup.scale.x = 1 - dmg.front * 0.14;
+        rig.frontNoseGroup.position.x = 3.9 - dmg.front * 0.35;
+        rig.frontNoseGroup.rotation.z = -dmg.front * 0.08;
 
-      rig.rearTailGroup.scale.x = 1 - dmg.rear * 0.13;
-      rig.rearTailGroup.position.x = -4.35 + dmg.rear * 0.3;
-      rig.rearTailGroup.rotation.z = dmg.rear * 0.07;
+        rig.rearTailGroup.scale.x = 1 - dmg.rear * 0.13;
+        rig.rearTailGroup.position.x = -4.35 + dmg.rear * 0.3;
+        rig.rearTailGroup.rotation.z = dmg.rear * 0.07;
 
-      // Front bumper: intact -> dangling crooked -> detached!
-      rig.frontBumperGroup.visible = dmg.frontBumper !== 'detached';
-      if (rig.frontBumperGroup.visible) {
-        const loose = dmg.frontBumper === 'loose';
-        const rattle = loose ? Math.sin(state.time * 28 + car.id) * 0.06 * Math.min(1, speed / 70) : 0;
-        rig.frontBumperGroup.position.set(
-          6.05 - dmg.front * 0.45,
-          1.55 - susp.frontBumperSag * 0.42,
-          loose ? 0.22 : 0,
-        );
-        rig.frontBumperGroup.rotation.set(
-          susp.frontBumperSag * 0.18 + rattle,
-          loose ? 0.14 : 0,
-          -susp.frontBumperSag * 0.12,
-        );
-      }
+        rig.frontBumperGroup.visible = dmg.frontBumper !== 'detached';
+        if (rig.frontBumperGroup.visible) {
+          const loose = dmg.frontBumper === 'loose';
+          const rattle = loose ? Math.sin(state.time * 28 + car.id) * 0.06 * Math.min(1, speed / 70) : 0;
+          rig.frontBumperGroup.position.set(
+            6.05 - dmg.front * 0.45,
+            1.55 - susp.frontBumperSag * 0.42,
+            loose ? 0.22 : 0,
+          );
+          rig.frontBumperGroup.rotation.set(
+            susp.frontBumperSag * 0.18 + rattle,
+            loose ? 0.14 : 0,
+            -susp.frontBumperSag * 0.12,
+          );
+        }
 
-      // Rear bumper + mudflaps
-      rig.rearBumperGroup.visible = dmg.rearBumper !== 'detached';
-      if (rig.rearBumperGroup.visible) {
-        const loose = dmg.rearBumper === 'loose';
-        const rattle = loose ? Math.sin(state.time * 24 + car.id * 3) * 0.06 * Math.min(1, speed / 70) : 0;
-        rig.rearBumperGroup.position.set(
-          -6.15 + dmg.rear * 0.38,
-          1.45 - susp.rearBumperSag * 0.42,
-          loose ? -0.22 : 0,
-        );
-        rig.rearBumperGroup.rotation.set(
-          -susp.rearBumperSag * 0.2 + rattle,
-          loose ? -0.14 : 0,
-          susp.rearBumperSag * 0.12,
-        );
-      }
+        rig.rearBumperGroup.visible = dmg.rearBumper !== 'detached';
+        if (rig.rearBumperGroup.visible) {
+          const loose = dmg.rearBumper === 'loose';
+          const rattle = loose ? Math.sin(state.time * 24 + car.id * 3) * 0.06 * Math.min(1, speed / 70) : 0;
+          rig.rearBumperGroup.position.set(
+            -6.15 + dmg.rear * 0.38,
+            1.45 - susp.rearBumperSag * 0.42,
+            loose ? -0.22 : 0,
+          );
+          rig.rearBumperGroup.rotation.set(
+            -susp.rearBumperSag * 0.2 + rattle,
+            loose ? -0.14 : 0,
+            susp.rearBumperSag * 0.12,
+          );
+        }
 
-      // Hinged flapping hood (pops open in the wind & exposes the 3D engine bay when loose/detached!)
-      rig.hoodPivot.visible = dmg.hood !== 'detached';
-      if (rig.hoodPivot.visible) {
-        rig.hoodPivot.rotation.z = susp.hoodAngle;
-        rig.hoodPivot.rotation.x = dmg.hood === 'loose' ? Math.sin(state.time * 18 + car.id) * 0.04 : 0;
-      }
+        rig.hoodPivot.visible = dmg.hood !== 'detached';
+        if (rig.hoodPivot.visible) {
+          rig.hoodPivot.rotation.z = susp.hoodAngle;
+          rig.hoodPivot.rotation.x = dmg.hood === 'loose' ? Math.sin(state.time * 18 + car.id) * 0.04 : 0;
+        }
 
-      // Hinged left & right doors (swing open in turns when unlatched -> rip off on T-bones!)
-      rig.leftDoorPivot.visible = dmg.leftDoor !== 'detached';
-      if (rig.leftDoorPivot.visible) {
-        rig.leftDoorPivot.rotation.y = -susp.leftDoorAngle;
-      }
-      rig.rightDoorPivot.visible = dmg.rightDoor !== 'detached';
-      if (rig.rightDoorPivot.visible) {
-        rig.rightDoorPivot.rotation.y = susp.rightDoorAngle;
-      }
+        rig.leftDoorPivot.visible = dmg.leftDoor !== 'detached';
+        if (rig.leftDoorPivot.visible) {
+          rig.leftDoorPivot.rotation.y = -susp.leftDoorAngle;
+        }
+        rig.rightDoorPivot.visible = dmg.rightDoor !== 'detached';
+        if (rig.rightDoorPivot.visible) {
+          rig.rightDoorPivot.rotation.y = susp.rightDoorAngle;
+        }
 
-      // Rear WRC rally spoiler (tilts crooked on rear/rollover hits -> detaches!)
-      rig.spoilerGroup.visible = dmg.spoiler !== 'detached';
-      if (rig.spoilerGroup.visible) {
-        const loose = dmg.spoiler === 'loose';
-        rig.spoilerGroup.rotation.set(
-          susp.spoilerTilt * 0.55 + (loose ? Math.sin(state.time * 22 + car.id) * 0.05 : 0),
-          loose ? susp.spoilerTilt * 0.25 : 0,
-          0,
-        );
+        rig.spoilerGroup.visible = dmg.spoiler !== 'detached';
+        if (rig.spoilerGroup.visible) {
+          const loose = dmg.spoiler === 'loose';
+          rig.spoilerGroup.rotation.set(
+            susp.spoilerTilt * 0.55 + (loose ? Math.sin(state.time * 22 + car.id) * 0.05 : 0),
+            loose ? susp.spoilerTilt * 0.25 : 0,
+            0,
+          );
+        }
       }
 
       // Individual shattering headlights (flicker/die cleanly on damaged corner!)
@@ -1247,14 +1429,19 @@ export class Renderer3D {
       rig.rightHeadlightMat.emissiveIntensity = dmg.rightHeadlightBroken ? flickerR : 2.0;
       rig.rightHeadlightMat.color.setHex(dmg.rightHeadlightBroken ? 0x2a2f3a : 0xfff7cc);
 
-      // Hot glowing exhaust tips on Turbo Boost + molten engine block glow when critical!
-      if (car.boosting) {
-        rig.exhaustMat.emissive.setHex(0x38bdf8);
-        rig.exhaustMat.emissiveIntensity = 2.6 + Math.sin(state.time * 45) * 0.6;
-      } else {
-        rig.exhaustMat.emissive.setHex(0xff5500);
-        rig.exhaustMat.emissiveIntensity = Math.max(0, (speed - 120) * 0.01);
+      // Keep exhaust pipes dark (zero glowing red pipe emissive!); molten engine glow only when on fire/critical
+      const isNitro = car.boosting || car.powerUps.megaBoostTimer > 0;
+      const isStar = car.powerUps.starTimer > 0;
+      if (isNitro && !this.carWasBoosting[i]) {
+        this.carBoostIgniteTimer[i] = 0.22;
       }
+      this.carWasBoosting[i] = isNitro;
+      if (this.carBoostIgniteTimer[i] > 0) {
+        this.carBoostIgniteTimer[i] = Math.max(0, this.carBoostIgniteTimer[i] - dt);
+      }
+      const igniteKick = this.carBoostIgniteTimer[i] / 0.22;
+
+      rig.exhaustMat.emissiveIntensity = 0;
       if (dmg.fireTimer > 0 || dmg.health < 28) {
         rig.engineGlowMat.emissive.setHex(0xff3b00);
         rig.engineGlowMat.emissiveIntensity = dmg.fireTimer > 0 ? 3.5 : 1.4;
@@ -1262,17 +1449,121 @@ export class Renderer3D {
         rig.engineGlowMat.emissiveIntensity = 0;
       }
 
-      // Emissive brake/handbrake tail lights flare bright crimson!
-      rig.brakeLightMat.emissiveIntensity = car.handbraking ? 3.4 : 0.65;
+      // Twin Crisp Miniature Rocket Flames out of the two dark oval exhausts (ZERO round glow bubbles!)
+      const isAntilagPop = !isNitro && speed > 75 && (car.handbraking || car.driftIntensity > 0.42) && Math.sin(state.time * 42 + car.id * 7) > 0.72;
+      const showFlame = (isNitro || isAntilagPop) && car.crashTimer <= 0 && !car.eliminated;
+      rig.exhaustFlameL.visible = showFlame;
+      rig.exhaustFlameR.visible = showFlame;
+      if (showFlame) {
+        const flicker = 0.9 + Math.sin(state.time * 78 + car.id * 5) * 0.11 + Math.cos(state.time * 135) * 0.06;
+        const baseLen = isNitro
+          ? (car.powerUps.megaBoostTimer > 0 ? 1.18 : 1.0) + igniteKick * 0.22
+          : 0.42;
+        const lenScale = baseLen * flicker;
+        const widthScale = isNitro ? 1.0 + igniteKick * 0.12 : 0.78;
+        const modeVal = isStar ? 1.0 : isNitro ? 0.0 : 2.0;
+        const intensityVal = isNitro ? 1.0 + igniteKick * 0.2 : 0.7;
 
-      // Dynamic 3D headlight illumination pool on the road ahead of P1 & P2 (dims if headlights shattered!)
+        for (let fi = 0; fi < 2; fi++) {
+          const fg = fi === 0 ? rig.exhaustFlameL : rig.exhaustFlameR;
+          const phaseOff = fi * 1.7 + car.id * 3.1;
+          const pipeFlicker = 0.94 + Math.sin(state.time * 92 + phaseOff) * 0.08;
+          fg.scale.set(lenScale * pipeFlicker, widthScale, widthScale);
+
+          const outer = fg.getObjectByName('outer') as THREE.Mesh | undefined;
+          const inner = fg.getObjectByName('inner') as THREE.Mesh | undefined;
+          if (outer && outer.material instanceof THREE.ShaderMaterial) {
+            outer.material.uniforms.uTime.value = state.time + phaseOff * 0.25;
+            outer.material.uniforms.uIntensity.value = intensityVal;
+            outer.material.uniforms.uMode.value = modeVal;
+          }
+          if (inner && inner.material instanceof THREE.ShaderMaterial) {
+            inner.material.uniforms.uTime.value = state.time + phaseOff * 0.25;
+            inner.material.uniforms.uIntensity.value = intensityVal * 1.15;
+            inner.material.uniforms.uMode.value = modeVal;
+          }
+        }
+      }
+
+      // Subtle warm exhaust firelight on the tarmac right behind the twin pipes
+      if (i === focusIdx) {
+        if (isNitro && car.crashTimer <= 0 && !car.eliminated) {
+          const fireFlick = 0.9 + Math.sin(state.time * 78) * 0.1;
+          this.boostLight.color.setHex(isStar ? 0xffd24a : 0xff7a24);
+          this.boostLight.intensity = (22 + igniteKick * 12) * fireFlick;
+          this.boostLight.position.set(
+            pose.x - Math.cos(pose.angle) * 8.2,
+            yPos + 1.2,
+            pose.y - Math.sin(pose.angle) * 8.2,
+          );
+        } else {
+          this.boostLight.intensity *= Math.max(0, 1 - dt * 18);
+        }
+      }
+
+      // Emissive brake/handbrake tail lights + cherry-orange heated brake rotors (ONLY when actually braking or handbraking; running lights OFF in daytime!)
+      const isBraking = Boolean(car.braking || car.handbraking);
+      rig.brakeLightMat.emissiveIntensity = isBraking ? 3.4 : atmo.headlights ? 0.95 : 0.0;
+      rig.brakeDiscMat.emissiveIntensity = isBraking && speed > 45 ? 2.4 : Math.max(0, rig.brakeDiscMat.emissiveIntensity - dt * 3.5);
+
+      const tailOp = car.crashTimer > 0 ? 0 : isBraking ? 0.55 : atmo.headlights ? 0.36 : 0.0;
+      const tailSc = isBraking ? 2.8 : 2.0;
+      rig.tailGlowL.visible = tailOp > 0.01;
+      rig.tailGlowR.visible = tailOp > 0.01;
+      (rig.tailGlowL.material as THREE.SpriteMaterial).opacity = tailOp;
+      rig.tailGlowL.scale.set(tailSc, tailSc * 0.42, 1);
+      rig.tailGlowR.scale.set(tailSc, tailSc * 0.42, 1);
+
+      // Headlights ONLY turn ON during night, dusk, storm, or blizzard stages (completely OFF in daylight!)
+      const lightsOn = atmo.headlights && car.crashTimer <= 0 && !car.eliminated;
+      rig.leftHeadlightMat.emissiveIntensity = lightsOn && !dmg.leftHeadlightBroken ? 2.5 : 0;
+      rig.rightHeadlightMat.emissiveIntensity = lightsOn && !dmg.rightHeadlightBroken ? 2.5 : 0;
+
+      rig.headlightFlareL.visible = lightsOn && !dmg.leftHeadlightBroken;
+      rig.headlightFlareR.visible = lightsOn && !dmg.rightHeadlightBroken;
+      (rig.headlightFlareL.material as THREE.SpriteMaterial).opacity = lightsOn && !dmg.leftHeadlightBroken ? 0.85 : 0;
+      (rig.headlightFlareR.material as THREE.SpriteMaterial).opacity = lightsOn && !dmg.rightHeadlightBroken ? 0.85 : 0;
+
+      // NFS Underground neon underbody ground glow (Star / Anti-Grav / Night / RTX only — no glowing orange boost blob!)
+      const ugMat = rig.underglowMesh.material as THREE.MeshBasicMaterial;
+      if (isStar) {
+        ugMat.color.setHSL((state.time * 1.8 + i * 0.25) % 1, 1.0, 0.58);
+        ugMat.opacity = 0.72;
+      } else if (car.powerUps.antigravTimer > 0) {
+        ugMat.color.setHex(0x22d3ee);
+        ugMat.opacity = 0.62;
+      } else if (this.rtxEnabled || atmo.headlights) {
+        ugMat.color.set(car.primaryColor);
+        ugMat.opacity = 0.42;
+      } else {
+        ugMat.color.set(car.primaryColor);
+        ugMat.opacity = 0.0;
+      }
+
+      // Real-time 3D Need-for-Speed Glowing Tail-Light & Nitrous Light-Ribbons!
+      this.carTrails.updateCarTrail(
+        i,
+        !car.eliminated && car.crashTimer <= 0 && car.respawnTimer <= 0,
+        pose.x,
+        yPos,
+        pose.y,
+        pose.angle,
+        speed,
+        isNitro,
+        isStar,
+        isBraking,
+        state.time,
+        atmo.headlights,
+      );
+
+      // Dynamic 3D headlight illumination pool on the road ahead of P1 & P2 (strictly OFF in daytime!)
       const intactLights = (dmg.leftHeadlightBroken ? 0 : 1) + (dmg.rightHeadlightBroken ? 0 : 1);
-      rig.headlightBeam.visible = atmo.headlights && intactLights > 0;
+      rig.headlightBeam.visible = lightsOn && intactLights > 0;
       if (i === focusIdx || (i === 1 && playerCount === 2 && focusIdx === 0)) {
         const hl = i === focusIdx ? this.headlight1 : this.headlight2;
-        if (car.crashTimer <= 0 && intactLights > 0) {
+        if (lightsOn && intactLights > 0) {
           hl.position.set(pose.x + Math.cos(pose.angle) * 16, yPos + 5.5, pose.y + Math.sin(pose.angle) * 16);
-          hl.intensity = (atmo.headlights ? 160 : 52) * (intactLights * 0.5);
+          hl.intensity = 165 * (intactLights * 0.5);
         } else {
           hl.intensity = 0;
         }
@@ -1282,18 +1573,15 @@ export class Renderer3D {
         heli.root.visible = true;
         heli.root.position.set(pose.x, yPos + 14, pose.y);
         heli.root.rotation.y = -pose.angle;
-        heli.rotor.rotation.y += dt * 28;
+        heli.rotor.rotation.y += dt * 32;
+        heli.tailRotor.rotation.z += dt * 44;
       } else {
         heli.root.visible = false;
       }
 
-      // Per-Car 3D Active Power-Up Visuals (Anti-Gravity 3m Hover Disc/Beam, Shield Dome, Rainbow Star, Cryo Ice!)
+      // Per-Car AAA 3D Active Power-Up Visuals (Anti-Gravity Plasma, Hex Fresnel Shield, Iridescent Star, Crystal Ice!)
       const aura = this.carAuras[i];
       const pu = car.powerUps;
-      if (pu.shieldTimer > 0) {
-        (aura.shieldDome.material as THREE.MeshStandardMaterial).color.setHex(0x67e8f9);
-        (aura.shieldDome.material as THREE.MeshStandardMaterial).emissive.setHex(0x06b6d4);
-      }
       const anyAura =
         !car.eliminated &&
         car.crashTimer <= 0 &&
@@ -1309,22 +1597,22 @@ export class Renderer3D {
         if (hovering) {
           const pulse = 1 + Math.sin(state.time * 16) * 0.08;
           aura.hoverRing.scale.set(pulse, pulse, 1);
+          aura.hoverRing.rotation.z = state.time * 4.5;
           aura.hoverBeam.scale.set(1, Math.max(0.2, (pose.z * 0.9) / 10.5), 1);
           aura.hoverBeam.position.y = -(pose.z * 0.45);
         }
 
         aura.shieldDome.visible = pu.shieldTimer > 0;
         if (pu.shieldTimer > 0) {
-          const sp = 1 + Math.sin(state.time * 9) * 0.04;
+          aura.shieldMat.uniforms.uTime.value = state.time;
+          const sp = 1 + Math.sin(state.time * 8) * 0.035;
           aura.shieldDome.scale.set(1.22 * sp, 0.72 * sp, 0.85 * sp);
         }
 
         aura.starShell.visible = pu.starTimer > 0;
         if (pu.starTimer > 0) {
-          const hue = (state.time * 1.9 + i * 0.25) % 1;
-          (aura.starShell.material as THREE.MeshBasicMaterial).color.setHSL(hue, 1.0, 0.6);
-          aura.starShell.rotation.y = state.time * 5.5;
-          aura.starShell.rotation.x = state.time * 3.2;
+          aura.starMat.uniforms.uTime.value = state.time;
+          aura.starShell.rotation.y = state.time * 3.8;
         }
 
         aura.iceShell.visible = pu.frozenTimer > 0;
@@ -1576,7 +1864,7 @@ export class Renderer3D {
       }
     }
 
-    // Update 3D Spinning Mystery Power-Up Item Boxes!
+    // Update 3D Color-Coded Holographic Power-Up Pickups (unmistakable icon + name badge!)
     for (let i = 0; i < this.powerUpBoxMeshes.length; i++) {
       const m = this.powerUpBoxMeshes[i];
       const box = state.powerUpBoxes[i];
@@ -1587,14 +1875,30 @@ export class Renderer3D {
       m.root.visible = true;
       const bh =
         sampleTerrainHeight(biome, box.x, box.y) + (box.layer === 1 ? BRIDGE_PEAK_HEIGHT * 0.72 : 0);
-      const bob = Math.sin(box.spinPhase * 1.3) * 1.1;
-      m.root.position.set(box.x, bh + 4.4 + bob, box.y);
-      m.outer.rotation.set(box.spinPhase * 0.7, box.spinPhase, box.spinPhase * 0.45);
-      m.core.rotation.set(-box.spinPhase * 1.4, -box.spinPhase * 1.1, 0);
-      m.ring.rotation.z = box.spinPhase * 1.6;
-      const hue = (state.time * 0.55 + i * 0.14) % 1;
-      (m.outer.material as THREE.MeshStandardMaterial).color.setHSL(hue, 0.9, 0.58);
-      (m.outer.material as THREE.MeshStandardMaterial).emissive.setHSL(hue, 0.9, 0.28);
+      const bob = Math.sin(box.spinPhase * 1.2) * 0.85;
+      m.root.position.set(box.x, bh + 4.0, box.y);
+      m.outer.position.y = 0.2 + bob * 0.6;
+      m.outer.rotation.set(box.spinPhase * 0.35, box.spinPhase * 0.85, 0);
+      m.core.position.y = 0.2 + bob * 0.6;
+      m.core.rotation.set(-box.spinPhase * 1.1, -box.spinPhase * 0.9, 0);
+      m.badge.position.y = 3.2 + bob;
+      const pulse = 1.0 + Math.sin(box.spinPhase * 2.1) * 0.06;
+      m.ring.scale.set(pulse, pulse, 1);
+
+      if (m.lastKind !== box.kind) {
+        m.lastKind = box.kind;
+        const def = POWERUP_DEFS[box.kind];
+        const col = new THREE.Color(def.color);
+        const outerMat = m.outer.material as THREE.MeshStandardMaterial;
+        outerMat.color.copy(col);
+        outerMat.emissive.copy(col);
+        (m.core.material as THREE.MeshBasicMaterial).color.copy(col);
+        (m.ring.material as THREE.MeshBasicMaterial).color.copy(col);
+        (m.beacon.material as THREE.MeshBasicMaterial).color.copy(col);
+        const spriteMat = m.badge.material as THREE.SpriteMaterial;
+        spriteMat.map = getPowerUpBadgeTexture(box.kind);
+        spriteMat.needsUpdate = true;
+      }
     }
 
     // Update 3D Power-Up Hazards & Projectiles (Oil Slicks, Blast Mines, Homing Rockets, Ice Waves, Shockwaves)
@@ -1617,11 +1921,19 @@ export class Renderer3D {
       m.iceWaveMesh.visible = hz.kind === 'ice_wave';
       m.shockRing.visible = hz.kind === 'shockwave';
 
-      if (hz.kind === 'mine') {
+      if (hz.kind === 'oil') {
+        m.oilMat.uniforms.uTime.value = state.time;
+      } else if (hz.kind === 'mine') {
         const blink = Math.sin(state.time * 18) > 0;
         (m.mineLight.material as THREE.MeshBasicMaterial).color.setHex(blink ? 0xff3b30 : 0x6b0f0a);
+        const scan = 0.75 + ((state.time * 1.6) % 0.65);
+        m.mineRing.scale.set(scan, scan, 1);
+      } else if (hz.kind === 'rocket') {
+        const flick = 0.82 + Math.sin(state.time * 75 + i) * 0.28;
+        m.rocketFlame.scale.set(1.0, flick, 1.0);
+        m.rocketGroup.rotation.x = state.time * 9;
       } else if (hz.kind === 'ice_wave') {
-        m.iceWaveMesh.rotation.y = state.time * 6;
+        m.iceWaveMesh.position.y = Math.sin(state.time * 14) * 0.35;
       } else if (hz.kind === 'shockwave') {
         m.shockRing.scale.set(hz.radius, hz.radius, 1);
         const alpha = Math.max(0.05, hz.life / Math.max(0.01, hz.maxLife));
@@ -1687,46 +1999,59 @@ export class Renderer3D {
       wm.rotation.y = w.spinPhase;
     }
 
-    // Update 3D Dust Devil Tornado
+    // Update Volumetric GLSL Swirling Dust Devil Tornado + Orbiting Debris Chunks!
     if (state.tornado.active) {
       this.tornadoMesh.root.visible = true;
       const th = sampleTerrainHeight(biome, state.tornado.x, state.tornado.y);
       this.tornadoMesh.root.position.set(state.tornado.x, th, state.tornado.y);
+      this.tornadoMesh.vortexMat.uniforms.uTime.value = state.time;
       for (let i = 0; i < this.tornadoMesh.rings.length; i++) {
-        const ring = this.tornadoMesh.rings[i];
-        ring.position.x = Math.sin(state.tornado.phase + i * 1.4) * 2.2;
-        ring.position.z = Math.cos(state.tornado.phase + i * 1.4) * 2.2;
-        ring.rotation.y = state.tornado.phase * (i % 2 === 0 ? 1 : -1);
+        const chunk = this.tornadoMesh.rings[i];
+        const ang = state.tornado.phase * (2.6 + (i % 3) * 0.5) + i * 1.4;
+        const rad = 5.5 + i * 1.25;
+        chunk.position.set(Math.cos(ang) * rad, 2.2 + i * 3.4, Math.sin(ang) * rad);
+        chunk.rotation.set(ang * 1.5, ang, 0);
       }
     } else {
       this.tornadoMesh.root.visible = false;
     }
 
-    // Update Instanced 3D Particles (split crisp sparks/flames vs soft semi-transparent smoke/dust!)
+    // Update Instanced 3D VFX Billboards: Painterly Soft Dust/Smoke Clouds + Incandescent Glowing Sparks!
     let pCount = 0;
     let sCount = 0;
     const parts = state.particles.particles;
+    const camQuat = this.cam1.quaternion;
     for (let i = 0; i < parts.length; i++) {
       const p = parts[i];
       if (!p.active) continue;
       const frac = 1 - p.life / p.maxLife;
       const baseY =
         sampleTerrainHeight(biome, p.x, p.y) + (p.layer === 1 ? BRIDGE_PEAK_HEIGHT * 0.72 : 0);
-      const py = baseY + (p.soft ? 1.1 + frac * 4.2 : 1.4 + frac * 6.5);
-      const s = p.size * (p.soft ? 0.55 + (1 - frac) * 0.45 : 0.6 + (1 - frac) * 0.5);
-      this.dummy.position.set(p.x, py, p.y);
-      this.dummy.scale.set(s, s, s);
-      this.dummy.rotation.set(frac * 2, frac * 3, 0);
-      this.dummy.updateMatrix();
       this.tempCol.set(p.color);
 
       if (p.soft) {
         if (sCount < MAX_3D_PARTICLES) {
+          // Painterly sunlit rally dust/smoke cloud billboard expanding softly as it rises!
+          const py = baseY + 1.4 + frac * 5.8;
+          const fadeOut = 1 - frac * frac;
+          const s = p.size * (0.55 + frac * 1.45) * (0.45 + fadeOut * 0.55);
+          this.dummy.position.set(p.x, py, p.y);
+          this.dummy.quaternion.copy(camQuat);
+          this.dummy.rotateZ(i * 1.37 + frac * 1.4);
+          this.dummy.scale.set(s, s, 1);
+          this.dummy.updateMatrix();
           this.smokeInst.setMatrixAt(sCount, this.dummy.matrix);
           this.smokeInst.setColorAt(sCount, this.tempCol);
           sCount++;
         }
       } else if (pCount < MAX_3D_PARTICLES) {
+        // Soft incandescent glowing spark / exhaust ember billboard sprites!
+        const py = baseY + 1.5 + frac * 5.2;
+        const s = p.size * (0.45 + (1 - frac) * 0.75);
+        this.dummy.position.set(p.x, py, p.y);
+        this.dummy.quaternion.copy(camQuat);
+        this.dummy.scale.set(s * 1.35, s * 0.9, 1);
+        this.dummy.updateMatrix();
         this.particleInst.setMatrixAt(pCount, this.dummy.matrix);
         this.particleInst.setColorAt(pCount, this.tempCol);
         pCount++;
@@ -1747,6 +2072,7 @@ export class Renderer3D {
     const isSpectator = Boolean(spectatorInput);
     const useManualDrone = Boolean(spectatorInput && !spectatorInput.autoPilot);
     if (droneMode || isSpectator) {
+      this.speedLines.update(this.cam1, 0, false, state.time);
       let tgtFov = 58;
       let atPerimeter = false;
       let rollBank = 0;
@@ -1940,23 +2266,103 @@ export class Renderer3D {
           tgtFov = 48;
         }
 
+        // Default stabilized gimbal glide rates (accelerated dynamically during a Garage car flyby!)
+        let posGlideRate = 2.4;
+        let lookGlideRate = 2.4;
+        let minFloorClear = 15;
+
+        // Garage Car-Switch Hero Flyby: race down to the newly chosen rally car -> 360-deg round orbit -> glide back!
+        if (this.droneFlybyElapsed >= 0 && !isSpectator) {
+          this.droneFlybyElapsed += dt;
+          const flyT = this.droneFlybyElapsed;
+          const totalDur = this.droneFlybyDuration;
+          // Target the selected car (slot 0 — which showcases the exact car you just picked!), falling back to lead car
+          let flyCar = state.cars[this.droneFlybyCarId];
+          if (!flyCar || flyCar.eliminated || flyCar.crashTimer > 0) {
+            flyCar = leadCar ?? state.cars[0];
+          }
+
+          if (!flyCar || flyT >= totalDur) {
+            this.droneFlybyElapsed = -1;
+          } else {
+            const fp = interpCarPose(flyCar, state.interpAlpha);
+            const carH = sampleTerrainHeight(biome, fp.x, fp.y) + fp.z;
+
+            // Phase A (0..0.7s): Fast race-in dive | Phase B (0.7..2.95s): Full 360-deg close-up orbit | Phase C (2.95..3.7s): Smooth pull-out
+            const orbitStart = 0.7;
+            const orbitEnd = 2.95;
+            const orbitU = Math.max(0, Math.min(1, (flyT - orbitStart) / (orbitEnd - orbitStart)));
+            // Smooth S-curve acceleration through the 360-degree round flyby
+            const orbitEase = orbitU * orbitU * (3 - 2 * orbitU);
+            const relAng = this.droneFlybyStartAngle + orbitEase * Math.PI * 2;
+            const worldOrbitAng = fp.angle + relAng;
+
+            const heroRad = 26.5 + Math.sin(orbitEase * Math.PI) * 3.5;
+            const heroX = fp.x + Math.cos(worldOrbitAng) * heroRad;
+            const heroZ = fp.y + Math.sin(worldOrbitAng) * heroRad;
+            const heroGround = sampleTerrainHeight(biome, heroX, heroZ);
+            // Swoop low past front hood & headlights -> rise gently past rear wing & twin oval exhausts!
+            const heroY = Math.max(heroGround + 6.5, carH + 8.5 + Math.sin(orbitEase * Math.PI * 2) * 2.5);
+
+            // Offset look slightly screen-left so the hero car sits cleanly clear of the left-side Title Menu panel!
+            const camToCarX = fp.x - heroX;
+            const camToCarZ = fp.y - heroZ;
+            const invLen = 1 / (Math.hypot(camToCarX, camToCarZ) || 1);
+            const leftX = camToCarZ * invLen;
+            const leftZ = -camToCarX * invLen;
+            const heroLookX = fp.x + leftX * 5.2 + Math.cos(fp.angle) * 1.4;
+            const heroLookZ = fp.y + leftZ * 5.2 + Math.sin(fp.angle) * 1.4;
+            const heroLookY = carH + 2.8;
+            const heroFov = 45;
+
+            if (flyT < orbitEnd) {
+              tgtX = heroX;
+              tgtY = heroY;
+              tgtZ = heroZ;
+              lookX = heroLookX;
+              lookY = heroLookY;
+              lookZ = heroLookZ;
+              tgtFov = heroFov;
+              // Snappy race-in dive, then razor-locked orbit tracking around the speeding car!
+              posGlideRate = flyT < orbitStart ? 7.2 : 10.5;
+              lookGlideRate = flyT < orbitStart ? 9.5 : 14.0;
+              minFloorClear = 5.5;
+            } else {
+              // Smoothly pull out and blend back onto the regular scenic drone path!
+              const retU = Math.max(0, Math.min(1, (flyT - orbitEnd) / (totalDur - orbitEnd)));
+              const retEase = retU * retU * (3 - 2 * retU);
+              tgtX = heroX + (tgtX - heroX) * retEase;
+              tgtY = heroY + (tgtY - heroY) * retEase;
+              tgtZ = heroZ + (tgtZ - heroZ) * retEase;
+              lookX = heroLookX + (lookX - heroLookX) * retEase;
+              lookY = heroLookY + (lookY - heroLookY) * retEase;
+              lookZ = heroLookZ + (lookZ - heroLookZ) * retEase;
+              tgtFov = heroFov + (tgtFov - heroFov) * retEase;
+              posGlideRate = 4.6;
+              lookGlideRate = 5.4;
+              minFloorClear = 5.5 + 9.5 * retEase;
+            }
+          }
+        }
+
         if (!this.droneInitialized) {
           this.dronePos.set(tgtX, tgtY, tgtZ);
           this.droneLook.set(lookX, lookY, lookZ);
           this.droneInitialized = true;
         } else {
-          // Smooth stabilized gimbal glide across hills and between shots!
-          const glide = 1 - Math.exp(-2.4 * dt);
-          this.dronePos.x += (tgtX - this.dronePos.x) * glide;
-          this.dronePos.y += (tgtY - this.dronePos.y) * glide;
-          this.dronePos.z += (tgtZ - this.dronePos.z) * glide;
-          this.droneLook.x += (lookX - this.droneLook.x) * glide;
-          this.droneLook.y += (lookY - this.droneLook.y) * glide;
-          this.droneLook.z += (lookZ - this.droneLook.z) * glide;
+          // Smooth stabilized gimbal glide across hills, shots & close-up flybys!
+          const posGlide = 1 - Math.exp(-posGlideRate * dt);
+          const lookGlide = 1 - Math.exp(-lookGlideRate * dt);
+          this.dronePos.x += (tgtX - this.dronePos.x) * posGlide;
+          this.dronePos.y += (tgtY - this.dronePos.y) * posGlide;
+          this.dronePos.z += (tgtZ - this.dronePos.z) * posGlide;
+          this.droneLook.x += (lookX - this.droneLook.x) * lookGlide;
+          this.droneLook.y += (lookY - this.droneLook.y) * lookGlide;
+          this.droneLook.z += (lookZ - this.droneLook.z) * lookGlide;
         }
 
         // Terrain clearance safety floor so the drone never clips a steep hill or ridge
-        const floorY = sampleTerrainHeight(biome, this.dronePos.x, this.dronePos.z) + 15;
+        const floorY = sampleTerrainHeight(biome, this.dronePos.x, this.dronePos.z) + minFloorClear;
         if (this.dronePos.y < floorY) this.dronePos.y = floorY;
 
         // Keep manual drone pose synced so toggling P (Auto -> Manual) is seamless!
@@ -2065,10 +2471,10 @@ export class Renderer3D {
       }
       const shadowAnchor = useManualDrone
         ? new THREE.Vector3(
-            this.dronePos.x + Math.cos(this.freeDroneYaw) * 90,
-            sampleTerrainHeight(biome, this.dronePos.x, this.dronePos.z),
-            this.dronePos.z + Math.sin(this.freeDroneYaw) * 90,
-          )
+          this.dronePos.x + Math.cos(this.freeDroneYaw) * 90,
+          sampleTerrainHeight(biome, this.dronePos.x, this.dronePos.z),
+          this.dronePos.z + Math.sin(this.freeDroneYaw) * 90,
+        )
         : this.droneLook;
       this.sunLight.target.position.copy(shadowAnchor);
       this.sunLight.position.set(
@@ -2110,7 +2516,7 @@ export class Renderer3D {
               });
             }
           }
-          this.updateRtxDynamicCarLights(state.cars[leadRigIdx], probePos, state.time);
+          this.updateRtxDynamicCarLights(state.cars[leadRigIdx], probePos, state.time, atmo.headlights);
         }
         this.rtxSunWorldPos.set(
           this.dronePos.x + atmo.sunDir[0] * 3.5,
@@ -2263,6 +2669,7 @@ export class Renderer3D {
     this.projectedNameplates = [];
 
     if (split2P) {
+      this.speedLines.update(this.cam1, 0, false, state.time);
       const halfW = Math.floor(width * 0.5);
       this.cam1.aspect = halfW / playPxH;
       this.cam2.aspect = (width - halfW) / playPxH;
@@ -2301,7 +2708,11 @@ export class Renderer3D {
       const lookZ = ch.lookZ + (overLookZ - ch.lookZ) * zEase;
       const targetFov = ch.fov + (overFov - ch.fov) * zEase;
 
-      const shake = state.shakeAmount > 0.2 ? state.shakeAmount * 0.45 * (1 - zEase * 0.75) : 0;
+      const focusBoosting = Boolean(
+        focusCar && (focusCar.boosting || focusCar.powerUps.megaBoostTimer > 0) && focusCar.crashTimer <= 0,
+      );
+      const boostRumble = focusBoosting && !droneMode ? (0.12 + (this.carBoostIgniteTimer[focusIdx] ?? 0) * 0.65) * (1 - zEase) : 0;
+      const shake = (state.shakeAmount > 0.2 ? state.shakeAmount * 0.45 * (1 - zEase * 0.75) : 0) + boostRumble;
       this.cam1.position.set(
         camX + (Math.random() - 0.5) * shake,
         camY + (Math.random() - 0.5) * shake,
@@ -2310,6 +2721,18 @@ export class Renderer3D {
       this.cam1.lookAt(lookX, lookY, lookZ);
       this.cam1.fov += (targetFov - this.cam1.fov) * Math.min(1, 10 * dt);
       this.cam1.updateProjectionMatrix();
+
+      // Need-for-Speed kinetic warp speed-streaks around viewport edges at high speed / Turbo!
+      const focusSpdFrac =
+        focusCar && zEase < 0.15 && !droneMode
+          ? Math.min(1, Math.hypot(focusCar.vx, focusCar.vy) / 215)
+          : 0;
+      this.speedLines.update(
+        this.cam1,
+        focusSpdFrac,
+        Boolean(focusCar && (focusCar.boosting || focusCar.powerUps.megaBoostTimer > 0) && zEase < 0.15),
+        state.time,
+      );
 
       this.renderer.setViewport(0, 0, width, playPxH);
       this.renderer.setScissor(0, 0, width, playPxH);
@@ -2327,7 +2750,7 @@ export class Renderer3D {
               });
             }
           }
-          this.updateRtxDynamicCarLights(focusCar, focusPos, state.time);
+          this.updateRtxDynamicCarLights(focusCar, focusPos, state.time, atmo.headlights);
         }
         const spdFrac = focusCar
           ? Math.max(0, Math.min(1, (Math.hypot(focusCar.vx, focusCar.vy) - 165) / 135))

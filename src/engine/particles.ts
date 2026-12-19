@@ -255,22 +255,27 @@ export class ParticleSystem {
   }
 
   emitTurboFlame(x: number, y: number, angle: number, carVx: number, carVy: number, layer: 0 | 1): void {
+    if (Math.random() > 0.55) return;
     const bx = -Math.cos(angle);
     const by = -Math.sin(angle);
-    const colors = ['#7cf6ff', '#fff282', '#ff8c24', '#ff431a'];
-    for (let i = 0; i < 2; i++) {
-      const col = colors[Math.floor(Math.random() * colors.length)];
-      this.spawn(
-        x + (Math.random() - 0.5) * 3,
-        y + (Math.random() - 0.5) * 3,
-        carVx * 0.2 + bx * (55 + Math.random() * 45) + (Math.random() - 0.5) * 18,
-        carVy * 0.2 + by * (55 + Math.random() * 45) + (Math.random() - 0.5) * 18,
-        0.13 + Math.random() * 0.09,
-        Math.random() < 0.5 ? 3 : 2,
-        col,
-        layer,
-      );
-    }
+    const rx = -Math.sin(angle);
+    const ry = Math.cos(angle);
+    const fireColors = ['#fff2a8', '#ffad2e', '#ff6414'];
+    const side = Math.random() < 0.5 ? -1.65 : 1.65;
+    const px = x + rx * side + (Math.random() - 0.5) * 0.35;
+    const py = y + ry * side + (Math.random() - 0.5) * 0.35;
+    const jetSpd = 45 + Math.random() * 35;
+    const col = fireColors[Math.floor(Math.random() * fireColors.length)];
+    this.spawn(
+      px,
+      py,
+      carVx * 0.35 + bx * jetSpd + (Math.random() - 0.5) * 8,
+      carVy * 0.35 + by * jetSpd + (Math.random() - 0.5) * 8,
+      0.06 + Math.random() * 0.04,
+      1.6,
+      col,
+      layer,
+    );
   }
 
   emitExplosion(x: number, y: number, layer: 0 | 1): void {

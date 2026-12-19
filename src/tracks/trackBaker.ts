@@ -15,22 +15,50 @@ import {
   WORLD_WIDTH,
 } from '../types';
 
+/** Signed distance to rounded rectangle boundary: < 0 inside, >= 0 wall */
+export function arenaSignedDist(
+  x: number,
+  y: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+  cornerR: number,
+): { sd: number; nx: number; ny: number } {
+  const cx = (minX + maxX) * 0.5;
+  const cy = (minY + maxY) * 0.5;
+  const hx = (maxX - minX) * 0.5 - cornerR;
+  const hy = (maxY - minY) * 0.5 - cornerR;
+
+  const dx = x - cx;
+  const dy = y - cy;
+  const qx = Math.abs(dx) - hx;
+  const qy = Math.abs(dy) - hy;
+
+  const ox = Math.max(qx, 0);
+  const oy = Math.max(qy, 0);
+  const outLen = Math.hypot(ox, oy);
+  const inDist = Math.min(Math.max(qx, qy), 0);
+  const sd = outLen + inDist - cornerR;
+
+  let gx = 0;
+  let gy = 0;
+  if (outLen > 1e-4) {
+    gx = (ox / outLen) * (dx >= 0 ? -1 : 1);
+    gy = (oy / outLen) * (dy >= 0 ? -1 : 1);
+  } else if (qx > qy) {
+    gx = dx >= 0 ? -1 : 1;
+  } else {
+    gy = dy >= 0 ? -1 : 1;
+  }
+  return { sd, nx: gx, ny: gy };
+}
+
 /** Deterministic integer hash for crisp retro dithering & noise */
 function hash2(x: number, y: number, seed = 1337): number {
   let n = (x * 374761393 + y * 668265263 + seed * 1442695041) | 0;
   n = (n ^ (n >>> 13)) * 1274126177;
   return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
-}
-
-/** 4x4 Bayer matrix threshold in [0, 1) */
-const BAYER4 = [
-  0, 8, 2, 10,
-  12, 4, 14, 6,
-  3, 11, 1, 9,
-  15, 7, 13, 5,
-];
-function bayer(x: number, y: number): number {
-  return BAYER4[((y & 3) << 2) | (x & 3)] / 16;
 }
 
 function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): number {
@@ -180,27 +208,27 @@ function biomePalette(biome: BiomeType): {
   switch (biome) {
     case 'alpine':
       return {
-        grass1: rgb(42, 146, 52),
-        grass2: rgb(33, 126, 44),
-        grass3: rgb(56, 166, 62),
-        hillDark: rgb(25, 98, 36),
-        wallTop: rgb(224, 232, 240),
-        wallSide: rgb(118, 130, 148),
-        treeLight: rgb(46, 140, 56),
-        treeMid: rgb(28, 102, 42),
-        treeDark: rgb(16, 66, 28),
+        grass1: rgb(74, 114, 58),
+        grass2: rgb(60, 96, 48),
+        grass3: rgb(92, 130, 68),
+        hillDark: rgb(44, 74, 38),
+        wallTop: rgb(146, 136, 118),
+        wallSide: rgb(92, 98, 72),
+        treeLight: rgb(62, 116, 56),
+        treeMid: rgb(38, 86, 42),
+        treeDark: rgb(22, 58, 28),
       };
     case 'forest':
       return {
-        grass1: rgb(34, 104, 42),
-        grass2: rgb(26, 84, 34),
-        grass3: rgb(46, 122, 48),
-        hillDark: rgb(19, 64, 26),
-        wallTop: rgb(168, 118, 72),
-        wallSide: rgb(96, 64, 36),
-        treeLight: rgb(40, 118, 46),
-        treeMid: rgb(22, 82, 32),
-        treeDark: rgb(12, 52, 22),
+        grass1: rgb(56, 92, 46),
+        grass2: rgb(44, 76, 38),
+        grass3: rgb(72, 108, 54),
+        hillDark: rgb(32, 58, 30),
+        wallTop: rgb(138, 112, 82),
+        wallSide: rgb(82, 68, 48),
+        treeLight: rgb(54, 102, 48),
+        treeMid: rgb(32, 74, 34),
+        treeDark: rgb(18, 48, 22),
       };
     case 'highland':
       return {
@@ -240,15 +268,15 @@ function biomePalette(biome: BiomeType): {
       };
     case 'rallycross':
       return {
-        grass1: rgb(48, 138, 56),
-        grass2: rgb(38, 118, 46),
-        grass3: rgb(62, 156, 66),
-        hillDark: rgb(28, 92, 36),
-        wallTop: rgb(234, 238, 244),
-        wallSide: rgb(124, 132, 146),
-        treeLight: rgb(56, 146, 62),
-        treeMid: rgb(32, 106, 42),
-        treeDark: rgb(18, 68, 28),
+        grass1: rgb(72, 112, 58),
+        grass2: rgb(58, 94, 46),
+        grass3: rgb(88, 128, 68),
+        hillDark: rgb(42, 74, 36),
+        wallTop: rgb(142, 136, 124),
+        wallSide: rgb(88, 92, 74),
+        treeLight: rgb(62, 118, 56),
+        treeMid: rgb(38, 88, 42),
+        treeDark: rgb(22, 58, 28),
       };
     case 'sakura':
       return {
@@ -324,15 +352,15 @@ function biomePalette(biome: BiomeType): {
       };
     case 'nordic':
       return {
-        grass1: rgb(54, 144, 64),
-        grass2: rgb(44, 124, 54),
-        grass3: rgb(72, 164, 78),
-        hillDark: rgb(32, 94, 44),
-        wallTop: rgb(236, 238, 242),
-        wallSide: rgb(134, 140, 150),
-        treeLight: rgb(78, 162, 74),
-        treeMid: rgb(38, 112, 48),
-        treeDark: rgb(20, 68, 32),
+        grass1: rgb(68, 116, 56),
+        grass2: rgb(54, 98, 46),
+        grass3: rgb(86, 132, 68),
+        hillDark: rgb(38, 76, 36),
+        wallTop: rgb(142, 134, 118),
+        wallSide: rgb(88, 94, 72),
+        treeLight: rgb(74, 126, 64),
+        treeMid: rgb(42, 92, 44),
+        treeDark: rgb(22, 58, 28),
       };
     case 'jungle':
       return {
@@ -387,7 +415,6 @@ function biomePalette(biome: BiomeType): {
 
 function surfacePixelColor(surface: SurfaceType, x: number, y: number, distRatio: number): RGB {
   const n = hash2(x, y, 71);
-  const b = bayer(x, y);
 
   switch (surface) {
     case SurfaceType.Tarmac: {
@@ -397,48 +424,43 @@ function surfacePixelColor(surface: SurfaceType, x: number, y: number, distRatio
       return rgb(base + edgeDark, base + 2 + edgeDark, base + 10 + edgeDark);
     }
     case SurfaceType.WetTarmac: {
-      // Glossy rain-darkened blue-slate asphalt with wet sheen streaks
-      const sheen = ((x + y * 2) % 19 < 2 && n > 0.45) ? 18 : 0;
-      const base = n > 0.75 ? 44 : 36;
-      return rgb(base + sheen * 0.7, base + 10 + sheen * 0.9, base + 24 + sheen * 1.1);
+      // Rain-darkened slate asphalt (GPU shader adds realistic glossy wet reflection puddles!)
+      const micro = (n - 0.5) * 9;
+      const edgeDark = distRatio > 0.88 ? -5 : 0;
+      return rgb(38 + micro + edgeDark, 42 + micro + edgeDark, 50 + micro + edgeDark);
     }
     case SurfaceType.Gravel: {
-      // Rich ochre/tan packed rally gravel with darker tire grooves & pebble speckles
-      const groove = Math.abs(distRatio - 0.42) < 0.16 ? -12 : 0;
-      const pebble = n > 0.88 ? 22 : n < 0.14 ? -18 : b > 0.55 ? 6 : -4;
-      return rgb(172 + pebble + groove, 132 + pebble * 0.8 + groove, 84 + pebble * 0.6 + groove * 0.7);
+      // Rich packed rally gravel with subtle tire grooves & organic fine variation (no blocky Bayer grid!)
+      const groove = Math.abs(distRatio - 0.42) < 0.16 ? -11 : 0;
+      const micro = (n - 0.5) * 14 + Math.sin(x * 0.08 + y * 0.06) * 4;
+      return rgb(174 + micro + groove, 136 + micro * 0.85 + groove * 0.9, 90 + micro * 0.7 + groove * 0.75);
     }
     case SurfaceType.Mud: {
-      // Deep chocolate brown mud with glossy dark puddles & tire ruts
-      const puddle = Math.sin(x * 0.14 + y * 0.09) + Math.cos(x * 0.08 - y * 0.16) > 1.15;
-      if (puddle) {
-        return n > 0.8 ? rgb(104, 86, 72) : rgb(62, 42, 26);
-      }
-      const grain = n > 0.82 ? 14 : n < 0.18 ? -14 : 0;
-      return rgb(92 + grain, 58 + grain * 0.7, 32 + grain * 0.5);
+      // Smooth organic wet dark-chocolate clay (GPU shader adds glossy standing-water ruts & PBR relief!)
+      const rut = Math.abs(distRatio - 0.42) < 0.18 ? -10 : 0;
+      const wave = Math.sin(x * 0.09 + y * 0.06) * 6 + Math.cos(x * 0.05 - y * 0.1) * 5;
+      const micro = (n - 0.5) * 10;
+      return rgb(76 + wave + micro + rut, 50 + wave * 0.7 + micro * 0.7 + rut * 0.7, 30 + wave * 0.5 + micro * 0.5 + rut * 0.5);
     }
     case SurfaceType.Water: {
-      // Shimmering alpine/river ford water with white ripple highlights
-      const wave = ((x * 2 + y * 3) % 16 < 2 && n > 0.35) || (n > 0.93);
-      if (wave) return rgb(198, 240, 255);
-      const deep = distRatio < 0.55 ? -10 : 8;
-      return rgb(38 + deep, 128 + deep, 186 + deep);
+      // Natural dark wet submerged riverbed stone/gravel (GPU shader renders crystal animated Fresnel water!)
+      const deep = distRatio < 0.55 ? -8 : 6;
+      const micro = (n - 0.5) * 10;
+      return rgb(32 + deep + micro, 62 + deep + micro, 76 + deep + micro);
     }
     case SurfaceType.Snow: {
-      // Packed snow & icy blue-white ruts
-      const iceGlaze = Math.abs(distRatio - 0.4) < 0.18;
-      if (iceGlaze) {
-        return n > 0.7 ? rgb(174, 210, 238) : rgb(148, 190, 224);
-      }
-      const sparkle = n > 0.9 ? 16 : n < 0.2 ? -12 : 0;
-      return rgb(222 + sparkle, 234 + sparkle, 246 + sparkle);
+      // Crisp packed alpine snow with smooth icy tire tracks
+      const iceGlaze = Math.max(0, 1 - Math.abs(distRatio - 0.42) / 0.22);
+      const micro = (n - 0.5) * 10;
+      const r = 216 - iceGlaze * 34 + micro;
+      const g = 229 - iceGlaze * 20 + micro;
+      const b = 242 - iceGlaze * 6 + micro;
+      return rgb(r, g, b);
     }
     case SurfaceType.Oil: {
-      // Rainbow-tinted dark oil slick (classic Super Sprint hazard!)
-      const swirl = (x + y) & 7;
-      if (swirl === 0 && n > 0.5) return rgb(82, 52, 110);
-      if (swirl === 3 && n > 0.5) return rgb(44, 90, 96);
-      return rgb(24, 22, 32);
+      // Deep glossy black oil base (GPU shader renders smooth mirror-gloss rainbow iridescence!)
+      const micro = (n - 0.5) * 5;
+      return rgb(18 + micro, 19 + micro, 24 + micro);
     }
     case SurfaceType.Ramp: {
       return rgb(164, 114, 60);
@@ -599,7 +621,7 @@ function drawChevronSign(
 }
 
 export function bakeTrack(def: TrackDefinition): BakedTrack {
-  const { nodes, kerbs, totalLength } = sampleClosedSpline(def);
+  const { nodes, totalLength } = sampleClosedSpline(def);
   const pal = biomePalette(def.biome);
 
   // Detect bridge spans
@@ -697,9 +719,21 @@ export function bakeTrack(def: TrackDefinition): BakedTrack {
         Math.sin(x * 0.025 + y * 0.018) * 0.5 +
         Math.cos(x * 0.015 - y * 0.032) * 0.5;
       const noise = hash2(x, y, 29);
-      const bVal = bayer(x, y);
-      let bg = hill > 0.35 + bVal * 0.25 ? pal.grass3 : hill < -0.35 + bVal * 0.2 ? pal.hillDark : bVal > 0.5 ? pal.grass1 : pal.grass2;
-      if (noise > 0.96) bg = pal.grass3;
+      // Smooth continuous organic hillside color blend (eliminates blocky 4x4 Bayer checkerboard on 3D hills!)
+      const blendT = Math.max(0, Math.min(1, hill * 0.5 + 0.5));
+      const baseBg = blendT > 0.5
+        ? rgb(
+            pal.grass1.r + (pal.grass3.r - pal.grass1.r) * (blendT - 0.5) * 2,
+            pal.grass1.g + (pal.grass3.g - pal.grass1.g) * (blendT - 0.5) * 2,
+            pal.grass1.b + (pal.grass3.b - pal.grass1.b) * (blendT - 0.5) * 2,
+          )
+        : rgb(
+            pal.hillDark.r + (pal.grass2.r - pal.hillDark.r) * blendT * 2,
+            pal.hillDark.g + (pal.grass2.g - pal.hillDark.g) * blendT * 2,
+            pal.hillDark.b + (pal.grass2.b - pal.hillDark.b) * blendT * 2,
+          );
+      const jitter = (noise - 0.5) * 8;
+      const bg = rgb(baseBg.r + jitter, baseBg.g + jitter, baseBg.b + jitter);
 
       let outR = bg.r;
       let outG = bg.g;
@@ -715,26 +749,56 @@ export function bakeTrack(def: TrackDefinition): BakedTrack {
         groundNormalY[pIdx] = Math.round(dy * inv * 127);
 
         if (dist <= hw) {
-          // Drivable road pixel!
-          // Dither surface transition smoothly near node changes
-          const nextNode = nodes[(nodeIdx + 3) % nodes.length];
-          const prevNode = nodes[(nodeIdx - 3 + nodes.length) % nodes.length];
+          // Drivable road pixel with smooth organic surface transitions (NO blocky QR-code pixel dither!)
           let surf = node.surface;
-          if (nextNode.surface !== surf && hash2(x, y, 91) > 0.62) {
-            surf = nextNode.surface;
-          } else if (prevNode.surface !== surf && hash2(x, y, 97) > 0.68) {
-            surf = prevNode.surface;
+          let blendSurf: SurfaceType | null = null;
+          let blendAlpha = 0;
+
+          // Check nearby spline nodes for a smooth continuous tarmac <-> gravel transition seam
+          const lookAhead = 5;
+          for (let off = 1; off <= lookAhead; off++) {
+            const nFwd = nodes[(nodeIdx + off) % nodes.length];
+            const nBwd = nodes[(nodeIdx - off + nodes.length) % nodes.length];
+            if (nFwd.surface !== surf) {
+              const wobble = Math.sin(dist * 0.22 + x * 0.09) * 0.14;
+              blendSurf = nFwd.surface;
+              blendAlpha = Math.max(0, Math.min(1, (1 - off / (lookAhead + 1)) * 0.6 + wobble));
+              break;
+            }
+            if (nBwd.surface !== surf) {
+              const wobble = Math.sin(dist * 0.22 - y * 0.09) * 0.14;
+              blendSurf = nBwd.surface;
+              blendAlpha = Math.max(0, Math.min(1, (1 - off / (lookAhead + 1)) * 0.6 + wobble));
+              break;
+            }
           }
 
-          // Check hazard patches on ground layer
+          // Check hazard patches on ground layer with smooth organic contour + damp shoreline margin!
+          let patchEdgeBlend = 0;
+          let patchSurf: SurfaceType | null = null;
+          let dampRimFactor = 0;
           for (let pi = 0; pi < patchList.length; pi++) {
             const pt = patchList[pi];
             if (pt.bridge) continue;
             const px = (x - pt.cx) / pt.rx;
             const py = (y - pt.cy) / pt.ry;
-            const eDist = px * px + py * py;
-            if (eDist < 0.82 + bayer(x, y) * 0.36) {
+            const ang = Math.atan2(py, px);
+            const organicR =
+              0.88 +
+              Math.sin(ang * 3 + pt.cx * 0.1) * 0.08 +
+              Math.cos(ang * 5 - pt.cy * 0.1) * 0.05 +
+              Math.sin(ang * 7 + pt.cx * 0.04) * 0.025;
+            const eDist = Math.sqrt(px * px + py * py);
+            if (eDist < organicR) {
               surf = pt.surface;
+              blendSurf = null;
+              const tEdge = eDist > organicR - 0.30 ? (eDist - (organicR - 0.30)) / 0.30 : 0;
+              patchEdgeBlend = tEdge * tEdge * (3 - 2 * tEdge);
+              patchSurf = node.surface;
+            } else if (eDist < organicR + 0.18) {
+              // Natural damp darkened rim around puddles, mud bogs & oil slicks!
+              const rimT = 1 - (eDist - organicR) / 0.18;
+              dampRimFactor = Math.max(dampRimFactor, rimT * rimT * 0.24);
             }
           }
 
@@ -747,6 +811,7 @@ export function bakeTrack(def: TrackDefinition): BakedTrack {
             const across = Math.abs(-rx * rp.ty + ry * rp.tx);
             if (Math.abs(along) <= rp.halfLen && across <= rp.halfWidth) {
               surf = SurfaceType.Ramp;
+              blendSurf = null;
             }
           }
 
@@ -755,6 +820,26 @@ export function bakeTrack(def: TrackDefinition): BakedTrack {
           outR = col.r;
           outG = col.g;
           outB = col.b;
+
+          if (blendSurf !== null && blendAlpha > 0.01) {
+            const bCol = surfacePixelColor(blendSurf, x, y, dist / hw);
+            outR = outR + (bCol.r - outR) * blendAlpha;
+            outG = outG + (bCol.g - outG) * blendAlpha;
+            outB = outB + (bCol.b - outB) * blendAlpha;
+          } else if (patchSurf !== null && patchEdgeBlend > 0.01) {
+            const bCol = surfacePixelColor(patchSurf, x, y, dist / hw);
+            // Smooth damp transition at patch edge
+            const damp = 1 - (1 - patchEdgeBlend) * 0.22;
+            const f = patchEdgeBlend * 0.72;
+            outR = outR + (bCol.r * damp - outR) * f;
+            outG = outG + (bCol.g * damp - outG) * f;
+            outB = outB + (bCol.b * damp - outB) * f;
+          } else if (dampRimFactor > 0.005) {
+            const dMul = 1 - dampRimFactor;
+            outR *= dMul;
+            outG *= dMul;
+            outB *= dMul;
+          }
 
           // Center dashed rally stripe on tarmac / wet tarmac
           if (
@@ -774,49 +859,36 @@ export function bakeTrack(def: TrackDefinition): BakedTrack {
             outB = 224;
           }
         } else if (dist <= hw + 5.2) {
-          // 2.5D Beveled Super Sprint Curb / Rally Barrier!
+          // Natural rally shoulder verge + flush apex kerbs ONLY on tight corners (eliminates blurry white halo!)
           groundSurface[pIdx] = SurfaceType.Wall;
           const wallPos = dist - hw; // 0..5.2
           const stripe = Math.floor(node.distFromStart / 7) & 1;
-          const kerbStyle = kerbs[nodeIdx];
+          const isTightCorner = Math.abs(node.curvature) > 0.24;
 
-          if (wallPos < 2.2) {
-            // Inner kerb stripes (signature Atari Super Sprint yellow/black or rally red/white)
-            if (kerbStyle === 'yellow-black') {
-              if (stripe === 0) {
-                outR = 242; outG = 204; outB = 48;
-              } else {
-                outR = 26; outG = 28; outB = 34;
-              }
-            } else if (kerbStyle === 'red-white') {
-              if (stripe === 0) {
-                outR = 224; outG = 48, outB = 42;
-              } else {
-                outR = 240; outG = 242; outB = 248;
-              }
-            } else if (kerbStyle === 'wood') {
-              outR = stripe === 0 ? 156 : 124;
-              outG = stripe === 0 ? 104 : 78;
-              outB = stripe === 0 ? 58 : 42;
+          if (wallPos < 1.8 && isTightCorner) {
+            // Crisp flush motorsport apex rumble kerb on corners
+            if (stripe === 0) {
+              outR = 204; outG = 46; outB = 40;
             } else {
-              // Stone wall inner edge
-              outR = stripe === 0 ? 174 : 142;
-              outG = stripe === 0 ? 180 : 148;
-              outB = stripe === 0 ? 188 : 156;
+              outR = 228; outG = 230; outB = 234;
             }
-          } else if (wallPos < 4.0) {
-            // Raised 2.5D guardrail top face
-            outR = pal.wallTop.r;
-            outG = pal.wallTop.g;
-            outB = pal.wallTop.b;
           } else {
-            // Outer beveled side
-            outR = pal.wallSide.r;
-            outG = pal.wallSide.g;
-            outB = pal.wallSide.b;
+            // Natural earthy dirt/gravel verge blending seamlessly from road shoulder into hillside grass!
+            const vergeT = Math.min(1, wallPos / 5.2);
+            const dirtR = 128 + (noise - 0.5) * 16;
+            const dirtG = 108 + (noise - 0.5) * 14;
+            const dirtB = 80 + (noise - 0.5) * 12;
+            outR = dirtR + (bg.r - dirtR) * vergeT;
+            outG = dirtG + (bg.g - dirtG) * vergeT;
+            outB = dirtB + (bg.b - dirtB) * vergeT;
           }
         } else if (dist <= hw + 8.5) {
-          // Ground barrier dark drop shadow for crisp 2.5D pop
+          // Subtle natural verge grass shadow under guardrail
+          const f = (dist - (hw + 5.2)) / 3.3;
+          const shade = 0.86 + f * 0.14;
+          outR = bg.r * shade;
+          outG = bg.g * shade;
+          outB = bg.b * shade;
           groundSurface[pIdx] = SurfaceType.Wall;
           outR = Math.round(outR * 0.56);
           outG = Math.round(outG * 0.56);
@@ -1011,6 +1083,12 @@ export function bakeTrack(def: TrackDefinition): BakedTrack {
   bCtx.fillStyle = '#141926';
   bCtx.fillRect(-1, -hw + 5, 2, hw * 2 - 10);
   bCtx.restore();
+
+  // Snapshot clean ground texture BEFORE baking 2D-only flat tree squares & 2D chevron signs (used by 3D renderer!)
+  const groundCanvas3D = document.createElement('canvas');
+  groundCanvas3D.width = WORLD_WIDTH;
+  groundCanvas3D.height = WORLD_HEIGHT;
+  groundCanvas3D.getContext('2d')!.drawImage(groundCanvas, 0, 0);
 
   // 5) Place Hairpin Chevron Signs on sharp curves
   let lastSignIdx = -24;
@@ -1229,6 +1307,7 @@ export function bakeTrack(def: TrackDefinition): BakedTrack {
     propSpawns,
     roadBumps,
     groundCanvas,
+    groundCanvas3D,
     bridgeCanvas,
     groundSurface,
     bridgeSurface,
